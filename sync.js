@@ -147,21 +147,27 @@ function sync(){
   return run(async()=>{try{const doc=await fetchRemote();const ch=applyRemote(doc);lastPull=Date.now();
     await upload(snapshot(doc));dirty=false;ok_();return ch}catch(e){fail(e);return []}});
 }
-async function link(token){
-  token=(token||'').trim();if(!/^[A-Za-z0-9_]{20,255}$/.test(token))throw new Error('format');
+// The encryption key is made from the FIRST token and then kept on every device (and carried in the QR link),
+// so a new token (the old one expired or was revoked) still opens the same encrypted copy.
+const LASTK='derma-sync-lastk';
+const u2b=s=>s.replace(/-/g,'+').replace(/_/g,'/')+'==='.slice((s.length+3)%4);
+const b2u=s=>s.replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+async function link(token,k){
+  token=(token||'').trim().replace(/\s+/g,'');if(!/^[A-Za-z0-9_]{20,255}$/.test(token))throw new Error('format');
+  k=k||(conf&&conf.k)||rd(LASTK,null)||undefined;
   let gist=await findGist(token),doc=null;
-  conf={token,gist,linkedAt:Date.now()};
-  if(gist){doc=await fetchRemote()}            // throws 'key' if the gist was made with another token
+  conf={token,gist,linkedAt:Date.now(),k};
+  if(gist){try{doc=await fetchRemote()}catch(e){if(e.message!=='key'||!k)throw e;conf.k=undefined;doc=await fetchRemote()}}  // throws 'key' if the gist was made with another key
   else{
     const body=JSON.stringify({description:'Derma: סנכרון סימונים (מוצפן)',public:false,files:{[FILE]:{content:await seal({v:1,keys:{}},token)}}});
     const g=await gh('/gists',{method:'POST',body},token);conf.gist=gist=g.id;doc={keys:{}};
   }
-  const changed=mergeFirst(doc);saveConf();dirty=true;
+  if(!conf.k)await keyOf(token);wr(LASTK,conf.k);const changed=mergeFirst(doc);saveConf();dirty=true;
   await run(async()=>{await upload(snapshot(doc));dirty=false;ok_()});
   return changed;
 }
-function unlink(){conf=null;dirty=false;try{O.remove.call(ls,CONF)}catch(e){}updateUI()}
-const linkUrl=()=>linked()?location.origin+location.pathname.replace(/[^/]*$/,'')+'#sync='+conf.token:'';
+function unlink(){if(conf&&conf.k)wr(LASTK,conf.k);conf=null;dirty=false;try{O.remove.call(ls,CONF)}catch(e){}updateUI()}
+const linkUrl=()=>linked()?location.origin+location.pathname.replace(/[^/]*$/,'')+'#sync='+conf.token+(conf.k?'.'+b2u(conf.k):''):'';
 
 // ---------- small UI: toast + settings panel ----------
 function toast(msg,bad){
@@ -182,7 +188,7 @@ function css(){if(!document.getElementById('ds-css')&&document.head){const s=doc
 const hm=t=>{const d=new Date(t);return d.toLocaleDateString('he-IL',{day:'numeric',month:'numeric'})+' '+d.toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit'})};
 function statusText(){
   if(!linked())return 'לא מחובר. הסימונים נשמרים רק במכשיר הזה.';
-  if(conf.err==='auth')return '⚠️ המפתח כבר לא תקף. צריך לחבר מחדש.';
+  if(conf.err==='auth')return '⚠️ המפתח של גיטהאב פג או בוטל. ללחוץ כאן ולהדביק מפתח חדש (הסימונים שמורים).';
   if(conf.err)return '⚠️ הסנכרון האחרון נכשל'+(conf.last?'. סונכרן לאחרונה '+hm(conf.last):'')+'. ינסה שוב לבד.';
   return '✓ מסונכרן עם המכשירים שלך'+(conf.last?' · '+hm(conf.last):'');
 }
@@ -203,12 +209,20 @@ function panel(){
     p.querySelector('#ds-go').onclick=async()=>{const b=p.querySelector('#ds-go'),er=p.querySelector('#ds-err');b.disabled=true;er.textContent='מתחבר…';
       try{await link(p.querySelector('#ds-tok').value);p.hidden=true;toast('✓ המכשיר מחובר. הסימונים מסונכרנים.');setTimeout(()=>location.reload(),900)}
       catch(e){conf=null;try{O.remove.call(ls,CONF)}catch(_){}b.disabled=false;
-        er.textContent=e.message==='format'?'זה לא נראה כמו מפתח. צריך להדביק את כל המפתח שמתחיל ב-ghp_.':e.status===401?'גיטהאב לא מכיר את המפתח הזה. אולי הוא לא הועתק עד הסוף.':e.status===403||e.status===404?'למפתח אין הרשאת gist. צריך ליצור אותו מהקישור למעלה.':e.message==='key'?'בחשבון כבר יש סנכרון שנוצר עם מפתח אחר. צריך להשתמש באותו מפתח מהמכשיר הראשון.':'אין חיבור לגיטהאב כרגע. נסי שוב.'}};
+        er.textContent=e.message==='format'?'זה לא נראה כמו מפתח. צריך להדביק את כל המפתח שמתחיל ב-ghp_.':e.status===401?'גיטהאב לא מכיר את המפתח הזה. אולי הוא לא הועתק עד הסוף.':e.status===403||e.status===404?'למפתח אין הרשאת gist. צריך ליצור אותו מהקישור למעלה.':e.message==='key'?'בחשבון כבר יש סנכרון מוצפן. כדי להצטרף אליו, לסרוק את הקוד של "חיבור מכשיר נוסף" ממכשיר שכבר מחובר.':'אין חיבור לגיטהאב כרגע. נסי שוב.'}};
   }else{
     p.innerHTML='<div class="ds-box" role="dialog" aria-label="סנכרון בין המכשירים שלי"><h3>🔄 סנכרון בין המכשירים שלי</h3><p data-ds-status></p>'+
     '<button type="button" class="ds-b pri" id="ds-now">לסנכרן עכשיו</button><button type="button" class="ds-b" id="ds-add">חיבור מכשיר נוסף</button><button type="button" class="ds-b" id="ds-off">ניתוק המכשיר הזה</button><button type="button" class="ds-b" id="ds-x">סגירה</button>'+
     '<div id="ds-more" hidden><p><b>במכשיר החדש:</b> לסרוק את הקוד במצלמה, להיכנס עם הסיסמה של האתר, וזהו. אפשר גם להעתיק את הקישור ולפתוח אותו שם.</p><div class="ds-qr" id="ds-qr"></div>'+
     '<button type="button" class="ds-b" id="ds-copy">העתקת קישור חיבור</button><p class="ds-m">הקוד והקישור הם המפתח האישי שלך. לא לשלוח אותם לאחרים.</p></div></div>';
+    if(conf.err==='auth'){const fix=document.createElement('div');
+      fix.innerHTML='<p><b>המפתח של גיטהאב פג או בוטל.</b> כל הסימונים שמורים, צריך רק מפתח חדש:</p><ol><li><a href="'+NEW+'" target="_blank" rel="noopener">ליצור מפתח חדש בגיטהאב</a>. בשדה Expiration לבחור <b>No expiration</b>, ולמטה Generate token.</li><li>להעתיק אותו ולהדביק כאן:</li></ol>'+
+        '<input id="ds-tok" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="ghp_..."><div class="ds-e" id="ds-err"></div><button type="button" class="ds-b pri" id="ds-re">חיבור עם המפתח החדש</button>'+
+        '<p class="ds-m">אחר כך בשאר המכשירים: לסרוק משם את הקוד של "חיבור מכשיר נוסף" מהמכשיר הזה, או להדביק שם את אותו מפתח חדש.</p>';
+      p.querySelector('.ds-box').insertBefore(fix,p.querySelector('#ds-now'));p.querySelector('#ds-now').hidden=true;
+      p.querySelector('#ds-re').onclick=async()=>{const b=p.querySelector('#ds-re'),er=p.querySelector('#ds-err'),old=conf;b.disabled=true;er.textContent='מתחבר…';
+        try{await link(p.querySelector('#ds-tok').value,old.k);p.hidden=true;toast('✓ המכשיר מחובר מחדש. הסימונים מסונכרנים.');setTimeout(()=>location.reload(),900)}
+        catch(e){conf=old;saveConf();b.disabled=false;er.textContent=e.message==='format'?'זה לא נראה כמו מפתח. צריך להדביק את כל המפתח שמתחיל ב-ghp_.':e.status===401?'גיטהאב לא מכיר את המפתח הזה. אולי הוא לא הועתק עד הסוף.':e.status===403||e.status===404?'למפתח אין הרשאת gist. צריך ליצור אותו מהקישור למעלה.':e.message==='key'?'הסנכרון בחשבון הזה הוצפן אחרת. סרקי את הקוד ממכשיר מחובר.':'אין חיבור לגיטהאב כרגע. נסי שוב.'}}}
     updateUI();
     p.querySelector('#ds-x').onclick=()=>{p.hidden=true};
     p.querySelector('#ds-now').onclick=async()=>{const ch=await sync();updateUI();if(!conf.err){toast(ch.length?'✓ עודכן ממכשיר אחר':'✓ הכול מסונכרן');if(ch.length)setTimeout(()=>location.reload(),900)}};
@@ -227,12 +241,12 @@ function attach(){
   if(!document.body){document.addEventListener('DOMContentLoaded',attach,{once:true});return}
   css();updateUI();
   // link from a QR code / copied link: <site>/#sync=<token>
-  const m=/[#&]sync=([A-Za-z0-9_]+)/.exec(location.hash||'');
+  const m=/[#&]sync=([A-Za-z0-9_]+)(?:\.([A-Za-z0-9_-]+))?/.exec(location.hash||'');
   if(m&&window.crypto&&crypto.subtle&&!document.getElementById('gate')){
     try{history.replaceState(null,'',location.pathname+location.search)}catch(e){}
     if(!linked()||conf.token!==m[1]){toast('מחבר את המכשיר לסנכרון…');
-      link(m[1]).then(()=>{toast('✓ המכשיר מחובר. הסימונים מסונכרנים.');setTimeout(()=>location.reload(),900)})
-      .catch(e=>{conf=null;try{O.remove.call(ls,CONF)}catch(_){}toast(e.message==='key'?'⚠️ הקישור שייך למפתח אחר מזה שבחשבון.':'⚠️ החיבור לסנכרון נכשל. נסי שוב מהספרייה.',true)})}
+      link(m[1],m[2]?u2b(m[2]):null).then(()=>{toast('✓ המכשיר מחובר. הסימונים מסונכרנים.');setTimeout(()=>location.reload(),900)})
+      .catch(e=>{const kk=conf&&conf.k;conf=null;try{O.remove.call(ls,CONF)}catch(_){}if(kk)wr(LASTK,kk);toast(e.message==='key'?'⚠️ הקישור שייך למפתח אחר מזה שבחשבון.':'⚠️ החיבור לסנכרון נכשל. נסי שוב מהספרייה.',true)})}
   }
   // back after an update from another device: return to the same place on the page
   try{const y=JSON.parse(sessionStorage.getItem('derma-sync-y')||'null');if(y&&y.p===location.pathname&&!document.getElementById('gate')){sessionStorage.removeItem('derma-sync-y');
