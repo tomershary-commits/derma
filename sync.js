@@ -1,3 +1,4 @@
+window.DERMA_FB={"apiKey": "AIzaSyC1PnMOYCFSO_8BGvyNUJKmJDSpW9if0m0", "authDomain": "derma-32db1.firebaseapp.com", "projectId": "derma-32db1", "storageBucket": "derma-32db1.firebasestorage.app", "messagingSenderId": "785845859487", "appId": "1:785845859487:web:46da8fde5796f029d09eaa"};
 // Derma sync: keeps marks, notes, flags, handwriting, reading position and study progress the same on all of the
 // owner's devices. She signs in ONCE on each device with an e-mail and password (Firebase Authentication); after that
 // every change goes up within a second or two and the other devices get it live.
