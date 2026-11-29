@@ -3,6 +3,12 @@
 (function(){
   const D=window.DERMA, KEY='derma-key';
   const $=id=>document.getElementById(id);
+  // the key is kept in localStorage AND in a cookie: when the site's storage is full (lots of handwriting),
+  // localStorage refuses new items and the password would otherwise be asked again on every page
+  const CK='derma_key',P=location.pathname.replace(/[^/]*$/,'');
+  const getKey=()=>{let v=null;try{v=localStorage.getItem(KEY)}catch(_){}if(v)return v;const m=document.cookie.match(/(?:^|; )derma_key=([^;]+)/);return m?decodeURIComponent(m[1]):null};
+  const setKey=v=>{try{localStorage.setItem(KEY,v)}catch(_){}try{document.cookie=CK+'='+encodeURIComponent(v)+';path='+P+';max-age=31536000;samesite=strict;secure'}catch(_){}};
+  const dropKey=()=>{try{localStorage.removeItem(KEY)}catch(_){}try{document.cookie=CK+'=;path='+P+';max-age=0'}catch(_){}};
   const b64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
   const toB64=buf=>btoa(String.fromCharCode(...new Uint8Array(buf)));
 
@@ -49,17 +55,19 @@
       try{html=await decrypt(raw,await getPayload())}
       catch(err){if(err&&err.message==='fetch')throw err;
         $('err').textContent=(err&&err.message==='pw')?'הסיסמה לא נכונה. נסו שוב (אותיות קטנות באנגלית, בלי רווחים).':'הדפדפן לא הצליח לפתוח את העמוד. נסו לעדכן אותו או לפתוח ב-Safari או ב-Chrome.';$('go').disabled=false;return}
-      try{localStorage.setItem(KEY,raw)}catch(_){}
+      setKey(raw);
       await ready();show(html);
     }catch(err){$('err').textContent='אין חיבור לאינטרנט כרגע. נסי שוב כשיש חיבור.';$('go').disabled=false}
   });
 
   (async()=>{
-    let raw=null;try{raw=localStorage.getItem(KEY)}catch(_){}
+    let raw=getKey();
     if(!raw){gate();return}
     let buf;
     try{buf=await getPayload()}catch(_){$('lmsg').textContent='אין חיבור לאינטרנט, והעמוד הזה עוד לא נשמר במכשיר. נסי שוב כשיש חיבור.';return}
-    try{const html=await decrypt(raw,buf);await ready();show(html)}
-    catch(_){try{localStorage.removeItem(KEY)}catch(e){}gate('הסיסמה השתנתה. הקלידי את הסיסמה החדשה.')}
+    let html;
+    try{html=await decrypt(raw,buf)}
+    catch(_){dropKey();gate('הסיסמה השתנתה. הקלידי את הסיסמה החדשה.');return}
+    setKey(raw);await ready();show(html);
   })();
 })();
