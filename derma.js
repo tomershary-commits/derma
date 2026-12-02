@@ -36,13 +36,19 @@
     if(payload)return payload;
     const r=await fetch('data/'+D.page+'.bin',{cache:'no-cache'});
     if(!r.ok)throw new Error('fetch');
+    // show how much of the chapter has arrived (the bar at the top of the loading screen)
+    const n=+r.headers.get('content-length')||0,fill=$('lfill');
+    if(n&&r.body&&r.body.getReader&&fill){const rd=r.body.getReader(),parts=[];let got=0;
+      for(;;){const {done,value}=await rd.read();if(done)break;parts.push(value);got+=value.length;fill.style.width=Math.max(8,Math.min(92,got/n*92))+'%'}
+      const out=new Uint8Array(got);let o=0;for(const p of parts){out.set(p,o);o+=p.length}return payload=out.buffer}
     return payload=await r.arrayBuffer();
   }
   function show(html){const fx='<style>[hidden]{display:none!important}</style>';const dt=/^\s*<!doctype[^>]*>/i;html=dt.test(html)?html.replace(dt,m=>m+fx):fx+html;document.open();document.write(html);document.close()}
   // wait briefly for the newest marks from the owner's other devices (only on a device linked to sync)
-  const ready=()=>window.DermaSync?window.DermaSync.ready(2500).catch(()=>{}):Promise.resolve();
+  // (short: marks that arrive later are applied by sync.js while reading, without a reload)
+  const ready=()=>window.DermaSync?window.DermaSync.ready(600).catch(()=>{}):Promise.resolve();
   function gate(msg){
-    $('loading').hidden=true;$('gate').hidden=false;$('err').textContent=msg||'';
+    $('loading').hidden=true;$('gate').hidden=false;const lb=$('lbar');if(lb)lb.hidden=true;$('err').textContent=msg||'';
     setTimeout(()=>$('pw').focus(),50);
   }
 
