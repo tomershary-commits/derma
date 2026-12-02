@@ -36,7 +36,7 @@ button:disabled{opacity:.6}
 .err{color:#c0392b;font-size:.9rem;min-height:1.3em}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .err{color:#ff8a7a}}
 :root[data-theme="dark"] .err{color:#ff8a7a}
-#loading{color:var(--muted);gap:14px}#loading p{font-size:1rem}.spin{width:34px;height:34px;border-radius:50%;border:3px solid var(--line);border-top-color:var(--accent);animation:sp .8s linear infinite}@keyframes sp{to{transform:rotate(360deg)}}#lbar{position:fixed;top:0;left:0;right:0;height:3px;background:transparent;z-index:9}#lbar i{display:block;height:100%;width:8%;background:var(--accent);transition:width .2s}#gate:not([hidden])~#lbar,body:has(#gate:not([hidden])) #lbar{display:none}
+[hidden]{display:none!important}#loading{color:var(--muted);gap:18px;position:fixed;inset:0;max-width:none;justify-content:center;background:radial-gradient(circle at 50% 38%,rgba(196,73,126,.14),transparent 60%),var(--bg)}#loading p{font-size:1.05rem;font-weight:600;letter-spacing:.2px}#loading .lg{font-size:1.6rem;font-weight:800;color:var(--accent);letter-spacing:.5px}.spin{width:44px;height:44px;border-radius:50%;border:3px solid var(--line);border-top-color:var(--accent);animation:sp .8s linear infinite}@keyframes sp{to{transform:rotate(360deg)}}#lbar{position:fixed;top:0;left:0;right:0;height:3px;background:transparent;z-index:9}#lbar i{display:block;height:100%;width:8%;background:var(--accent);transition:width .2s}#gate:not([hidden])~#lbar,body:has(#gate:not([hidden])) #lbar{display:none}
 </style>
 </head>
 <body>
@@ -51,8 +51,8 @@ button:disabled{opacity:.6}
     <div class="err" id="err" role="alert"></div>
   </form>
 </div>
-<div id="lbar"><i id="lfill"></i></div><div class="box" id="loading"><div class="spin" aria-hidden="true"></div><p id="lmsg">רגע, הסיכום נפתח…</p></div>
+<div id="lbar"><i id="lfill"></i></div><div class="box" id="loading"><div class="lg">Derma</div><div class="spin" aria-hidden="true"></div><p id="lmsg">רגע, הסיכום נפתח…</p></div>
 <script>window.DERMA={page:"11",salt:"V1SMh5xgJTx2KXF59hzWWw==",iter:250000};</script>
-<script src="derma.js?v=7ea84b0bde"></script>
+<script src="derma.js?v=23fae06019"></script>
 </body>
 </html>
