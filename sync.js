@@ -17,12 +17,15 @@ const O=window.__dsO;
 const ST='derma-sync-fb',META='derma-sync-meta',SDK='https://www.gstatic.com/firebasejs/10.12.2/';
 const EXC=/^(derma-key|derma-sync|derma-theme|derm-fs|derma-say-)/;
 const isSync=k=>typeof k==='string'&&/^(ch\d|derm)/.test(k)&&!EXC.test(k);
-const MAXV=900000;   // a Firestore document holds up to 1 MB
+const MAXV=900000,PART=400000;   // a Firestore document holds up to 1 MB: bigger values go in parts
+const bytes=v=>{if(v==null)return 0;try{return new Blob([v]).size}catch(e){return v.length*2}};
 let ls=null;try{ls=window.localStorage}catch(e){}
 const rd=(k,d)=>{try{const v=ls.getItem(k);return v==null?d:JSON.parse(v)}catch(e){return d}};
 const wr=(k,v)=>{try{O.set.call(ls,k,JSON.stringify(v))}catch(e){}};
 let st=rd(ST,null)||{},meta=rd(META,{}),applying=false,pushT=0,be=null,user=null,unsub=null,errShown=0,lastTouch=0,started=null,pendingReload=false,pushing=null;
-const dirty=new Set(Array.isArray(st.dirty)?st.dirty:[]);
+const dirty=new Set(Array.isArray(st.dirty)?st.dirty:[]),fresh=new Set();
+// keys the open page keeps in memory (the chapter's marks); the pen layer reloads its own data on the storage event
+const isOpenKey=k=>{const c=window.DERMA_CH&&window.DERMA_CH.ch;return !!c&&(k===c||(k.endsWith('-'+c)&&k.indexOf('derm-ink-')!==0))};
 const signed=()=>!!st.uid;
 const saveSt=()=>{st.dirty=[...dirty];wr(ST,st)};
 
@@ -30,6 +33,8 @@ const saveSt=()=>{st.dirty=[...dirty];wr(ST,st)};
 if(!window.__dsPatched&&ls){window.__dsPatched=true;
   SP.setItem=function(k,v){
     if(this!==ls||applying||!isSync(k))return O.set.call(this,k,v);
+    // the open page still holds the older copy (before the other device's update was loaded): add to it, never write over it
+    if(fresh.has(k)){try{const cur=ls.getItem(k);if(cur!=null)v=JSON.stringify(deep(JSON.parse(cur),JSON.parse(v)))}catch(e){}}
     let same=false;try{same=ls.getItem(k)===String(v)}catch(e){}
     O.set.call(this,k,v);if(!same)touch(k);
   };
@@ -39,6 +44,21 @@ if(!window.__dsPatched&&ls){window.__dsPatched=true;
   };
 }
 function touch(k){meta=rd(META,{});meta[k]=Date.now();wr(META,meta);lastTouch=Date.now();if(!signed())return;dirty.add(k);saveSt();clearTimeout(pushT);pushT=setTimeout(()=>push().catch(()=>{}),1200)}
+
+// values over ~0.9 MB (a chapter full of handwriting) are stored in parts; older app versions ignore these documents
+function collect(docs,only){const o={},parts={},big=[];
+  for(const x of docs){if(!x||typeof x.k!=='string')continue;
+    if(x.k.startsWith('~p:'))parts[x.k.slice(3)+'|'+x.t+'|'+x.i]=x.v;else if(x.k.startsWith('~big:'))big.push(x);else if(!only||only.has(x.k))o[x.k]={t:x.t||0,v:x.v==null?null:x.v}}
+  for(const x of big){const k=x.k.slice(5);if(only&&!only.has(k))continue;let v='';for(let i=0;i<x.n;i++){const c=parts[k+'|'+x.t+'|'+i];if(c==null){v=null;break}v+=c}
+    if(v!=null&&(!o[k]||(x.t||0)>o[k].t))o[k]={t:x.t||0,v}}
+  return o}
+// writes grouped in batches under the request size limit; a big value goes with all its parts in one batch
+function plan(items){const out=[];let B=[],sz=0;const flush=()=>{if(B.length){out.push(B);B=[];sz=0}};
+  for(const[k,r] of items){const L=bytes(r.v);
+    if(L>MAXV){flush();const P=[];for(let i=0;i<r.v.length;i+=PART)P.push(r.v.slice(i,i+PART));
+      P.forEach((c,i)=>B.push([encodeURIComponent(k)+'~'+i,{k:'~p:'+k,i,t:r.t,v:c}]));B.push([encodeURIComponent(k)+'~m',{k:'~big:'+k,t:r.t,n:P.length}]);flush();continue}
+    if(sz+L>6e6||B.length>=400)flush();B.push([encodeURIComponent(k),{k,t:r.t,v:r.v}]);sz+=L}
+  flush();return out}
 
 // ---------- Firebase (loaded only for a device that signs in) ----------
 function backend(){
@@ -50,16 +70,17 @@ function backend(){
     const app=A.initializeApp(C),auth=U.getAuth(app),db=F.getFirestore(app);
     const col=uid=>F.collection(db,'users',uid,'keys');
     const rec=d=>{const x=d.data();return [x.k,{t:x.t||0,v:x.v==null?null:x.v}]};
+    const ref=(uid,id)=>F.doc(db,'users',uid,'keys',id);
     return {
       onUser:cb=>U.onAuthStateChanged(auth,u=>cb(u?{uid:u.uid,email:u.email}:null)),
       signIn:(e,p)=>U.signInWithEmailAndPassword(auth,e,p),
       signUp:(e,p)=>U.createUserWithEmailAndPassword(auth,e,p),
       reset:e=>U.sendPasswordResetEmail(auth,e),
       signOut:()=>U.signOut(auth),
-      async getAll(uid){const s=await F.getDocs(col(uid));const o={};s.forEach(d=>{const[k,r]=rec(d);if(k)o[k]=r});return o},
-      async put(uid,items){for(let i=0;i<items.length;i+=400){const b=F.writeBatch(db);
-        for(const[k,r] of items.slice(i,i+400))b.set(F.doc(db,'users',uid,'keys',encodeURIComponent(k)),{k,t:r.t,v:r.v});await b.commit()}},
-      listen(uid,cb,err){return F.onSnapshot(col(uid),s=>{const o={};s.docChanges().forEach(c=>{if(c.type!=='removed'){const[k,r]=rec(c.doc);if(k)o[k]=r}});cb(o)},err)}
+      async getAll(uid){const s=await F.getDocs(col(uid));return collect(s.docs.map(d=>d.data()))},
+      async put(uid,items){for(const B of plan(items)){const b=F.writeBatch(db);for(const[id,x] of B)b.set(ref(uid,id),x);await b.commit()}},
+      listen(uid,cb,err){return F.onSnapshot(col(uid),s=>{const ch=new Set();s.docChanges().forEach(c=>{if(c.type==='removed')return;const x=c.doc.data();if(!x||typeof x.k!=='string')return;
+        ch.add(x.k.startsWith('~p:')?x.k.slice(3):x.k.startsWith('~big:')?x.k.slice(5):x.k)});if(ch.size)cb(collect(s.docs.map(d=>d.data()),ch))},err)}
     };
   })();
   be.catch(()=>{be=null});
@@ -74,13 +95,21 @@ function applyRemote(keys){
   meta=rd(META,{});const changed=[];
   for(const[k,r] of Object.entries(keys||{})){
     if(!isSync(k)||!r)continue;
-    if((r.t||0)>(meta[k]||0)){const cur=ls.getItem(k);if(cur!==r.v){setLocal(k,r.v);changed.push(k)}meta[k]=r.t}
+    if((r.t||0)>(meta[k]||0)){const cur=ls.getItem(k);
+      if(cur!==r.v){let v=r.v;
+        // this device changed it too and has not sent it yet: keep both (nothing is lost on either device)
+        if(dirty.has(k)&&cur!=null&&r.v!=null){try{v=JSON.stringify(deep(JSON.parse(r.v),JSON.parse(cur)))}catch(e){v=r.v}}
+        setLocal(k,v);changed.push(k);if(isOpenKey(k))fresh.add(k)}
+      meta[k]=r.t;if(dirty.has(k)&&ls.getItem(k)!==r.v)meta[k]=Date.now()}
   }
   wr(META,meta);return changed;
 }
 // first sign-in of this device: keep both sides (objects merged, arrays joined, the account wins on plain values)
 function deep(a,b){
-  if(Array.isArray(a)&&Array.isArray(b)){const seen=new Set(a.map(x=>JSON.stringify(x)));return a.concat(b.filter(x=>!seen.has(JSON.stringify(x))))}
+  if(Array.isArray(a)&&Array.isArray(b)){
+    const idd=x=>x&&typeof x==='object'&&!Array.isArray(x)&&x.id!=null;
+    if(a.concat(b).length&&a.concat(b).every(idd)){const m=new Map();for(const x of a)m.set(String(x.id),x);for(const x of b)m.set(String(x.id),x);return [...m.values()]}
+    const seen=new Set(a.map(x=>JSON.stringify(x)));return a.concat(b.filter(x=>!seen.has(JSON.stringify(x))))}
   if(a&&b&&typeof a==='object'&&typeof b==='object'&&!Array.isArray(a)&&!Array.isArray(b)){const o=Object.assign({},a);for(const k of Object.keys(b))o[k]=(k in a)?deep(a[k],b[k]):b[k];return o}
   return b===undefined?a:b;
 }
@@ -102,7 +131,7 @@ async function push(){
   if(pushing)return pushing.then(()=>push());
   pushing=(async()=>{
     const B=await backend();meta=rd(META,{});const keys=[...dirty],items=[];
-    for(const k of keys){const v=ls.getItem(k);if(v!=null&&v.length>MAXV)continue;items.push([k,{t:meta[k]||Date.now(),v}])}
+    for(const k of keys){const v=ls.getItem(k);items.push([k,{t:meta[k]||Date.now(),v}])}
     try{await B.put(user.uid,items);keys.forEach(k=>dirty.delete(k));ok_()}catch(e){fail(e)}
     saveSt();
   })().finally(()=>{pushing=null});
@@ -237,7 +266,7 @@ function attach(){
 }
 addEventListener('pagehide',()=>{if(user&&dirty.size)push()});
 addEventListener('online',()=>{if(user&&dirty.size)push()});
-window.DermaSync={
+window.DermaSync={_t:{collect,plan,deep},
   linked:signed,panel,status:statusText,push,_attach:attach,
   // the login shell waits for this (at most a few seconds) so the page opens with the newest marks
   ready(ms){if(!signed())return Promise.resolve();return Promise.race([start(),new Promise(r=>setTimeout(r,ms||2500))])}
