@@ -23,7 +23,7 @@ let ls=null;try{ls=window.localStorage}catch(e){}
 const rd=(k,d)=>{try{const v=ls.getItem(k);return v==null?d:JSON.parse(v)}catch(e){return d}};
 const wr=(k,v)=>{try{O.set.call(ls,k,JSON.stringify(v))}catch(e){}};
 let st=rd(ST,null)||{},meta=rd(META,{}),applying=false,pushT=0,be=null,user=null,unsub=null,errShown=0,lastTouch=0,started=null,pendingReload=false,pushing=null;
-const dirty=new Set(Array.isArray(st.dirty)?st.dirty:[]),fresh=new Set();
+const dirty=new Set(Array.isArray(st.dirty)?st.dirty:[]),fresh=new Set(),pushedT={},failedK=new Set();
 // keys the open page keeps in memory (the chapter's marks); the pen layer reloads its own data on the storage event
 const isOpenKey=k=>{const c=window.DERMA_CH&&window.DERMA_CH.ch;return !!c&&(k===c||(k.endsWith('-'+c)&&k.indexOf('derm-ink-')!==0))};
 const signed=()=>!!st.uid;
@@ -79,7 +79,7 @@ function backend(){
       signOut:()=>U.signOut(auth),
       async getAll(uid){const s=await F.getDocs(col(uid));return collect(s.docs.map(d=>d.data()))},
       async put(uid,items){for(const B of plan(items)){const b=F.writeBatch(db);for(const[id,x] of B)b.set(ref(uid,id),x);await b.commit()}},
-      listen(uid,cb,err){return F.onSnapshot(col(uid),s=>{const ch=new Set();s.docChanges().forEach(c=>{if(c.type==='removed')return;const x=c.doc.data();if(!x||typeof x.k!=='string')return;
+      listen(uid,cb,err){return F.onSnapshot(col(uid),s=>{const ch=new Set();s.docChanges().forEach(c=>{if(c.type==='removed'||(c.doc.metadata&&c.doc.metadata.hasPendingWrites))return;const x=c.doc.data();if(!x||typeof x.k!=='string')return;
         ch.add(x.k.startsWith('~p:')?x.k.slice(3):x.k.startsWith('~big:')?x.k.slice(5):x.k)});if(ch.size)cb(collect(s.docs.map(d=>d.data()),ch))},err)}
     };
   })();
@@ -95,12 +95,14 @@ function applyRemote(keys){
   meta=rd(META,{});const changed=[];
   for(const[k,r] of Object.entries(keys||{})){
     if(!isSync(k)||!r)continue;
-    if((r.t||0)>(meta[k]||0)){const cur=ls.getItem(k);
-      if(cur!==r.v){let v=r.v;
-        // this device changed it too and has not sent it yet: keep both (nothing is lost on either device)
-        if(dirty.has(k)&&cur!=null&&r.v!=null){try{v=JSON.stringify(deep(JSON.parse(r.v),JSON.parse(cur)))}catch(e){v=r.v}}
-        setLocal(k,v);changed.push(k);if(isOpenKey(k))fresh.add(k)}
-      meta[k]=r.t;if(dirty.has(k)&&ls.getItem(k)!==r.v)meta[k]=Date.now()}
+    if(pushedT[k]!=null&&r.t===pushedT[k])continue;   // our own write coming back
+    const cur=ls.getItem(k);
+    if(cur===r.v){meta[k]=Math.max(meta[k]||0,r.t||0);continue}
+    if(dirty.has(k)&&cur!=null&&r.v!=null){
+      // both devices changed it: keep both, whatever the clocks say (an opened page may have saved a moment before the news arrived)
+      let v=cur;try{v=JSON.stringify(deep(JSON.parse(r.v),JSON.parse(cur)))}catch(e){}
+      if(v!==cur){setLocal(k,v);changed.push(k);if(isOpenKey(k))fresh.add(k)}meta[k]=Math.max(Date.now(),(r.t||0)+1);continue}
+    if((r.t||0)>(meta[k]||0)){setLocal(k,r.v);changed.push(k);if(isOpenKey(k))fresh.add(k);meta[k]=r.t}
   }
   wr(META,meta);return changed;
 }
@@ -132,7 +134,11 @@ async function push(){
   pushing=(async()=>{
     const B=await backend();meta=rd(META,{});const keys=[...dirty],items=[];
     for(const k of keys){const v=ls.getItem(k);items.push([k,{t:meta[k]||Date.now(),v}])}
-    try{await B.put(user.uid,items);keys.forEach(k=>dirty.delete(k));ok_()}catch(e){fail(e)}
+    let bad=null;
+    try{await B.put(user.uid,items);for(const[k,r] of items){pushedT[k]=r.t;dirty.delete(k);failedK.delete(k)}}
+    catch(e){if(e&&(e.code==='permission-denied'||e.code==='unauthenticated')){fail(e);bad=e}
+      else for(const it of items){try{await B.put(user.uid,[it]);pushedT[it[0]]=it[1].t;dirty.delete(it[0]);failedK.delete(it[0])}catch(e2){bad=e2;failedK.add(it[0])}}}
+    if(!bad)ok_();else if(!(bad.code==='permission-denied'||bad.code==='unauthenticated'))fail(bad);
     saveSt();
   })().finally(()=>{pushing=null});
   return pushing;
@@ -207,7 +213,7 @@ function statusText(){
   if(!signed())return 'לא מחובר. נכנסים פעם אחת עם מייל וסיסמה, ומאז הסימונים מסתנכרנים לבד בין המכשירים שלך.';
   if(st.err==='auth')return '⚠️ צריך להיכנס שוב למשתמש.';
   if(st.err)return '⚠️ אין חיבור כרגע'+(st.last?'. סונכרן לאחרונה '+hm(st.last):'')+'. ינסה שוב לבד.';
-  return '✓ מחובר'+(st.email?' כ-'+st.email:'')+(st.last?' · מסונכרן '+hm(st.last):'');
+  return '✓ מחובר'+(st.email?' כ-'+st.email:'')+(st.last?' · מסונכרן '+hm(st.last):'')+(dirty.size?' · עוד '+dirty.size+' שינויים ממתינים לשליחה':'')+(failedK.size?' · ⚠️ לא נשלח: '+[...failedK].join(', '):'');
 }
 function updateUI(){document.querySelectorAll('[data-ds-status]').forEach(e=>{e.textContent=statusText()})}
 const ERR={'auth/invalid-credential':'המייל או הסיסמה לא נכונים.','auth/wrong-password':'המייל או הסיסמה לא נכונים.','auth/user-not-found':'אין משתמש עם המייל הזה. אפשר ללחוץ "יצירת משתמש".',
@@ -245,7 +251,7 @@ function panel(){
     updateUI();
     p.querySelector('#ds-x').onclick=()=>{p.hidden=true};
     p.querySelector('#ds-now').onclick=async()=>{const b=p.querySelector('#ds-now');b.disabled=true;
-      try{await start();const B=await backend();if(!user)throw Object.assign(new Error('auth'),{code:'unauthenticated'});const ch=await initial(B,user);toast(ch.length?'✓ עודכן מהמכשיר השני':'✓ הכול מסונכרן');if(ch.length)setTimeout(reloadKeep,900)}catch(e){fail(e)}b.disabled=false;updateUI()};
+      try{await start();const B=await backend();if(!user)throw Object.assign(new Error('auth'),{code:'unauthenticated'});const ch=await initial(B,user);toast(dirty.size?'⚠️ עוד '+dirty.size+' שינויים לא נשלחו'+(st.err?' (אין חיבור)':'')+'. ינסה שוב לבד.':ch.length?'✓ עודכן מהמכשיר השני':'✓ הכול מסונכרן',!!dirty.size);if(ch.length)setTimeout(reloadKeep,900)}catch(e){fail(e)}b.disabled=false;updateUI()};
     p.querySelector('#ds-off').onclick=async()=>{if(!confirm('לצאת מהמשתמש במכשיר הזה? הסימונים יישארו במכשיר, אבל לא יתעדכנו יותר משאר המכשירים עד הכניסה הבאה.'))return;
       try{await push()}catch(e){}try{const B=await backend();await B.signOut()}catch(e){}
       user=null;st={};dirty.clear();saveSt();p.hidden=true;updateUI();toast('יצאת מהמשתמש במכשיר הזה')};
