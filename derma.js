@@ -46,7 +46,7 @@
   function show(html){const fx='<style>[hidden]{display:none!important}</style>';const dt=/^\s*<!doctype[^>]*>/i;html=dt.test(html)?html.replace(dt,m=>m+fx):fx+html;document.open();document.write(html);document.close()}
   // wait briefly for the newest marks from the owner's other devices (only on a device linked to sync)
   // (short: marks that arrive later are applied by sync.js while reading, without a reload)
-  const ready=()=>window.DermaSync?window.DermaSync.ready(600).catch(()=>{}):Promise.resolve();
+  const ready=()=>(window.DermaStore?window.DermaStore.ready.catch(()=>{}):Promise.resolve()).then(()=>window.DermaSync?window.DermaSync.ready(600).catch(()=>{}):null);
   function gate(msg){
     $('loading').hidden=true;$('gate').hidden=false;const lb=$('lbar');if(lb)lb.hidden=true;$('err').textContent=msg||'';
     setTimeout(()=>$('pw').focus(),50);
