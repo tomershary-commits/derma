@@ -170,7 +170,7 @@ function idleReload(){
 function reloadKeep(){try{sessionStorage.setItem('derma-sync-y',JSON.stringify({p:location.pathname,y:scrollY}))}catch(e){}location.reload()}
 function start(){
   if(started)return started;
-  started=backend().then(B=>new Promise(res=>{
+  started=(window.DermaStore?window.DermaStore.ready.catch(()=>{}):Promise.resolve()).then(backend).then(B=>new Promise(res=>{
     let first=true;
     B.onUser(async u=>{
       if(unsub){try{unsub()}catch(e){}unsub=null}
