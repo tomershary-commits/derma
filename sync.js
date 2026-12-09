@@ -15,7 +15,7 @@ const SP=Storage.prototype;
 if(!window.__dsO)window.__dsO={set:SP.setItem,remove:SP.removeItem};
 const O=window.__dsO;
 const ST='derma-sync-fb',META='derma-sync-meta',SDK='https://www.gstatic.com/firebasejs/10.12.2/';
-const EXC=/^(derma-key|derma-sync|derma-theme|derm-fs|derma-say-)/;
+const EXC=/^(derma-key|derma-sync|derma-theme|derm-fs|derma-say-|derma-pos-)/;
 const isSync=k=>typeof k==='string'&&/^(ch\d|derm)/.test(k)&&!EXC.test(k);
 const MAXV=900000,PART=400000;   // a Firestore document holds up to 1 MB: bigger values go in parts
 const bytes=v=>{if(v==null)return 0;try{return new Blob([v]).size}catch(e){return v.length*2}};
@@ -25,7 +25,7 @@ const wr=(k,v)=>{try{O.set.call(ls,k,JSON.stringify(v))}catch(e){}};
 let st=rd(ST,null)||{},meta=rd(META,{}),applying=false,pushT=0,be=null,user=null,unsub=null,errShown=0,lastTouch=0,started=null,pendingReload=false,pushing=null;
 const dirty=new Set(Array.isArray(st.dirty)?st.dirty:[]),fresh=new Set(),pushedT={},failedK=new Set();
 // keys the open page keeps in memory (the chapter's marks); the pen layer reloads its own data on the storage event
-const isOpenKey=k=>{const c=window.DERMA_CH&&window.DERMA_CH.ch;return !!c&&(k===c||(k.endsWith('-'+c)&&k.indexOf('derm-ink-')!==0))};
+const isOpenKey=k=>{const c=window.DERMA_CH&&window.DERMA_CH.ch;return !!c&&(k===c||(k.endsWith('-'+c)&&k.indexOf('derm-ink-')!==0&&k.indexOf('derm-img-')!==0))};
 const signed=()=>!!st.uid;
 const saveSt=()=>{st.dirty=[...dirty];wr(ST,st)};
 
@@ -158,7 +158,7 @@ function onRemote(ch){
   const c=chapterKey();if(!c||document.getElementById('gate'))return;
   // tell the page's own tools (the pen layer listens) right away
   for(const k of ch){try{dispatchEvent(new StorageEvent('storage',{key:k,newValue:ls.getItem(k),storageArea:ls}))}catch(e){}}
-  if(!ch.some(k=>k===c||(k.endsWith('-'+c)&&k.indexOf('derm-ink-')!==0)))return;
+  if(!ch.some(k=>k===c||(k.endsWith('-'+c)&&k.indexOf('derm-ink-')!==0&&k.indexOf('derm-img-')!==0)))return;
   // other marks of the open chapter: reload it (same scroll place) once she is not touching the page
   pendingReload=true;idleReload();
 }
