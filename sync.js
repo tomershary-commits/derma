@@ -162,10 +162,13 @@ function onRemote(ch){
   // other marks of the open chapter: reload it (same scroll place) once she is not touching the page
   pendingReload=true;idleReload();
 }
+// marks of the open chapter changed on another device: offer a refresh instead of reloading the page under her
+// (an automatic reload of a big chapter, while reading or right when coming back to the app, looked like a freeze)
 function idleReload(){
-  if(!pendingReload||document.hidden)return;
-  if(Date.now()-lastTouch<4000||document.body.classList.contains('derma-inking')||document.querySelector('#ds-panel:not([hidden]),#bar:not([hidden]),#ed:not([hidden])')){setTimeout(idleReload,3000);return}
-  pendingReload=false;reloadKeep();
+  if(!pendingReload||!document.body)return;let b=document.getElementById('ds-reload');
+  if(!b){b=document.createElement('button');b.id='ds-reload';b.type='button';b.textContent='🔄 יש סימונים חדשים מהמכשיר השני. לגעת כדי לרענן';
+    b.style.cssText='position:fixed;z-index:2147483000;top:max(10px,env(safe-area-inset-top,0px));left:50%;transform:translateX(-50%);font:600 14px system-ui,-apple-system,sans-serif;background:#c4497e;color:#fff;border:0;border-radius:999px;padding:8px 14px;box-shadow:0 3px 12px rgba(0,0,0,.25);direction:rtl';
+    b.onclick=()=>{pendingReload=false;b.remove();reloadKeep()};document.body.appendChild(b)}
 }
 function reloadKeep(){try{sessionStorage.setItem('derma-sync-y',JSON.stringify({p:location.pathname,y:scrollY}))}catch(e){}location.reload()}
 function start(){
@@ -265,7 +268,7 @@ function attach(){
   css();updateUI();
   if(!document.__dsv){document.__dsv=1;document.addEventListener('visibilitychange',()=>{
     if(document.hidden){if(user&&dirty.size){clearTimeout(pushT);push()}}
-    else if(pendingReload&&!document.getElementById('gate')){pendingReload=false;reloadKeep()}})}
+    else if(pendingReload&&!document.getElementById('gate'))idleReload()})}
   // back after an update from another device: return to the same place on the page
   try{const y=JSON.parse(sessionStorage.getItem('derma-sync-y')||'null');if(y&&y.p===location.pathname&&!document.getElementById('gate')){sessionStorage.removeItem('derma-sync-y');
     const go=()=>setTimeout(()=>scrollTo(0,y.y),400);document.readyState==='complete'?go():addEventListener('load',go,{once:true})}}catch(e){}
