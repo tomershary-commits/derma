@@ -14,7 +14,7 @@ if(window.DermaSync&&window.DermaSync._attach){window.DermaSync._attach();return
 const SP=Storage.prototype;
 if(!window.__dsO)window.__dsO={set:SP.setItem,remove:SP.removeItem};
 const O=window.__dsO;
-const ST='derma-sync-fb',META='derma-sync-meta',SDK='https://www.gstatic.com/firebasejs/10.12.2/';
+const ST='derma-sync-fb',META='derma-sync-meta',SEEN='derma-sync-seen',SDK='https://www.gstatic.com/firebasejs/10.12.2/';
 const EXC=/^(derma-key|derma-sync|derma-theme|derm-fs|derma-say-|derma-pos-)/;
 const isSync=k=>typeof k==='string'&&/^(ch\d|derm)/.test(k)&&!EXC.test(k);
 const MAXV=900000,PART=400000;   // a Firestore document holds up to 1 MB: bigger values go in parts
@@ -22,7 +22,7 @@ const bytes=v=>{if(v==null)return 0;try{return new Blob([v]).size}catch(e){retur
 let ls=null;try{ls=window.localStorage}catch(e){}
 const rd=(k,d)=>{try{const v=ls.getItem(k);return v==null?d:JSON.parse(v)}catch(e){return d}};
 const wr=(k,v)=>{try{O.set.call(ls,k,JSON.stringify(v))}catch(e){}};
-let st=rd(ST,null)||{},meta=rd(META,{}),applying=false,pushT=0,be=null,user=null,unsub=null,errShown=0,lastTouch=0,started=null,pendingReload=false,pushing=null;
+let st=rd(ST,null)||{},meta=rd(META,{}),seen=rd(SEEN,{}),applying=false,pushT=0,be=null,user=null,unsub=null,errShown=0,lastTouch=0,started=null,pendingReload=false,pushing=null;
 const dirty=new Set(Array.isArray(st.dirty)?st.dirty:[]),fresh=new Set(),pushedT={},failedK=new Set();
 // keys the open page keeps in memory (the chapter's marks); the pen layer reloads its own data on the storage event
 const isOpenKey=k=>{const c=window.DERMA_CH&&window.DERMA_CH.ch;return !!c&&(k===c||(k.endsWith('-'+c)&&k.indexOf('derm-ink-')!==0&&k.indexOf('derm-img-')!==0))};
@@ -48,16 +48,16 @@ function touch(k){meta=rd(META,{});meta[k]=Date.now();wr(META,meta);lastTouch=Da
 // values over ~0.9 MB (a chapter full of handwriting) are stored in parts; older app versions ignore these documents
 function collect(docs,only){const o={},parts={},big=[];
   for(const x of docs){if(!x||typeof x.k!=='string')continue;
-    if(x.k.startsWith('~p:'))parts[x.k.slice(3)+'|'+x.t+'|'+x.i]=x.v;else if(x.k.startsWith('~big:'))big.push(x);else if(!only||only.has(x.k))o[x.k]={t:x.t||0,v:x.v==null?null:x.v}}
+    if(x.k.startsWith('~p:'))parts[x.k.slice(3)+'|'+x.t+'|'+x.i]=x.v;else if(x.k.startsWith('~big:'))big.push(x);else if(!only||only.has(x.k))o[x.k]={t:x.t||0,v:x.v==null?null:x.v,b:x.b}}
   for(const x of big){const k=x.k.slice(5);if(only&&!only.has(k))continue;let v='';for(let i=0;i<x.n;i++){const c=parts[k+'|'+x.t+'|'+i];if(c==null){v=null;break}v+=c}
-    if(v!=null&&(!o[k]||(x.t||0)>o[k].t))o[k]={t:x.t||0,v}}
+    if(v!=null&&(!o[k]||(x.t||0)>o[k].t))o[k]={t:x.t||0,v,b:x.b}}
   return o}
 // writes grouped in batches under the request size limit; a big value goes with all its parts in one batch
 function plan(items){const out=[];let B=[],sz=0;const flush=()=>{if(B.length){out.push(B);B=[];sz=0}};
   for(const[k,r] of items){const L=bytes(r.v);
     if(L>MAXV){flush();const P=[];for(let i=0;i<r.v.length;i+=PART)P.push(r.v.slice(i,i+PART));
-      P.forEach((c,i)=>B.push([encodeURIComponent(k)+'~'+i,{k:'~p:'+k,i,t:r.t,v:c}]));B.push([encodeURIComponent(k)+'~m',{k:'~big:'+k,t:r.t,n:P.length}]);flush();continue}
-    if(sz+L>6e6||B.length>=400)flush();B.push([encodeURIComponent(k),{k,t:r.t,v:r.v}]);sz+=L}
+      P.forEach((c,i)=>B.push([encodeURIComponent(k)+'~'+i,{k:'~p:'+k,i,t:r.t,v:c}]));B.push([encodeURIComponent(k)+'~m',Object.assign({k:'~big:'+k,t:r.t,n:P.length},r.b!=null?{b:r.b}:{})]);flush();continue}
+    if(sz+L>6e6||B.length>=400)flush();B.push([encodeURIComponent(k),Object.assign({k,t:r.t,v:r.v},r.b!=null?{b:r.b}:{})]);sz+=L}
   flush();return out}
 
 // ---------- Firebase (loaded only for a device that signs in) ----------
@@ -92,19 +92,28 @@ const localKeys=()=>{const a=[];try{for(let i=0;i<ls.length;i++){const k=ls.key(
 function setLocal(k,v){applying=true;try{v==null?O.remove.call(ls,k):O.set.call(ls,k,v)}catch(e){}applying=false}
 // apply what is newer on the other devices; returns the keys that changed here
 function applyRemote(keys){
-  meta=rd(META,{});const changed=[];
+  meta=rd(META,{});seen=rd(SEEN,{});const changed=[];let again=false;
   for(const[k,r] of Object.entries(keys||{})){
     if(!isSync(k)||!r)continue;
     if(pushedT[k]!=null&&r.t===pushedT[k])continue;   // our own write coming back
-    const cur=ls.getItem(k);
+    const cur=ls.getItem(k);const sn=seen[k]||0;if(r.t!=null)seen[k]=Math.max(sn,r.t);
     if(cur===r.v){meta[k]=Math.max(meta[k]||0,r.t||0);continue}
+    // written by a device that had not yet received this device's last version of it (an open page on the computer
+    // saving while the iPad's new mark was on its way; the two clocks differ): add both together, never replace
+    if(r.b!=null&&sn>r.b&&cur!=null&&r.v!=null){
+      let v=cur;try{v=JSON.stringify(deep(JSON.parse(r.v),JSON.parse(cur)))}catch(e){}
+      if(v!==cur){setLocal(k,v);changed.push(k);if(isOpenKey(k))fresh.add(k)}
+      if(v!==r.v){meta[k]=Math.max(Date.now(),(r.t||0)+1);dirty.add(k);again=true}else meta[k]=Math.max(meta[k]||0,r.t||0);
+      continue}
     if(dirty.has(k)&&cur!=null&&r.v!=null){
       // both devices changed it: keep both, whatever the clocks say (an opened page may have saved a moment before the news arrived)
       let v=cur;try{v=JSON.stringify(deep(JSON.parse(r.v),JSON.parse(cur)))}catch(e){}
       if(v!==cur){setLocal(k,v);changed.push(k);if(isOpenKey(k))fresh.add(k)}meta[k]=Math.max(Date.now(),(r.t||0)+1);continue}
     if((r.t||0)>(meta[k]||0)){setLocal(k,r.v);changed.push(k);if(isOpenKey(k))fresh.add(k);meta[k]=r.t}
   }
-  wr(META,meta);return changed;
+  wr(META,meta);wr(SEEN,seen);
+  if(again&&signed()){saveSt();clearTimeout(pushT);pushT=setTimeout(()=>push().catch(()=>{}),1200)}
+  return changed;
 }
 // first sign-in of this device: keep both sides (objects merged, arrays joined, the account wins on plain values)
 function deep(a,b){
@@ -116,15 +125,16 @@ function deep(a,b){
   return b===undefined?a:b;
 }
 function mergeFirst(keys){
-  const now=Date.now();meta=rd(META,{});const changed=[];
+  const now=Date.now();meta=rd(META,{});seen=rd(SEEN,{});const changed=[];
   for(const[k,r] of Object.entries(keys||{})){
     if(!isSync(k)||!r||r.v==null)continue;const cur=ls.getItem(k);let v=r.v;
     if(cur!=null&&cur!==r.v){try{v=JSON.stringify(deep(JSON.parse(cur),JSON.parse(r.v)))}catch(e){v=(meta[k]||0)>(r.t||0)?cur:r.v}}
     if(v!==cur){setLocal(k,v);changed.push(k)}
     if(v!==r.v){meta[k]=now;dirty.add(k)}else meta[k]=r.t||now;
+    seen[k]=r.t||0;
   }
   for(const k of localKeys())if(!(keys||{})[k]){meta[k]=meta[k]||now;dirty.add(k)}
-  wr(META,meta);return changed;
+  wr(META,meta);wr(SEEN,seen);return changed;
 }
 
 // ---------- sync operations ----------
@@ -133,11 +143,12 @@ async function push(){
   if(pushing)return pushing.then(()=>push());
   pushing=(async()=>{
     const B=await backend();meta=rd(META,{});const keys=[...dirty],items=[];
-    for(const k of keys){const v=ls.getItem(k);items.push([k,{t:meta[k]||Date.now(),v}])}
+    seen=rd(SEEN,{});for(const k of keys){const v=ls.getItem(k);items.push([k,{t:meta[k]||Date.now(),v,b:seen[k]||0}])}
     let bad=null;
-    try{await B.put(user.uid,items);for(const[k,r] of items){pushedT[k]=r.t;dirty.delete(k);failedK.delete(k)}}
+    try{await B.put(user.uid,items);for(const[k,r] of items){pushedT[k]=r.t;seen[k]=r.t;dirty.delete(k);failedK.delete(k)}}
     catch(e){if(e&&(e.code==='permission-denied'||e.code==='unauthenticated')){fail(e);bad=e}
-      else for(const it of items){try{await B.put(user.uid,[it]);pushedT[it[0]]=it[1].t;dirty.delete(it[0]);failedK.delete(it[0])}catch(e2){bad=e2;failedK.add(it[0])}}}
+      else for(const it of items){try{await B.put(user.uid,[it]);pushedT[it[0]]=it[1].t;seen[it[0]]=it[1].t;dirty.delete(it[0]);failedK.delete(it[0])}catch(e2){bad=e2;failedK.add(it[0])}}}
+    wr(SEEN,seen);
     if(!bad)ok_();else if(!(bad.code==='permission-denied'||bad.code==='unauthenticated'))fail(bad);
     saveSt();
   })().finally(()=>{pushing=null});
@@ -257,7 +268,7 @@ function panel(){
       try{await start();const B=await backend();if(!user)throw Object.assign(new Error('auth'),{code:'unauthenticated'});const ch=await initial(B,user);toast(dirty.size?'⚠️ עוד '+dirty.size+' שינויים לא נשלחו'+(st.err?' (אין חיבור)':'')+'. ינסה שוב לבד.':ch.length?'✓ עודכן מהמכשיר השני':'✓ הכול מסונכרן',!!dirty.size);if(ch.length)setTimeout(reloadKeep,900)}catch(e){fail(e)}b.disabled=false;updateUI()};
     p.querySelector('#ds-off').onclick=async()=>{if(!confirm('לצאת מהמשתמש במכשיר הזה? הסימונים יישארו במכשיר, אבל לא יתעדכנו יותר משאר המכשירים עד הכניסה הבאה.'))return;
       try{await push()}catch(e){}try{const B=await backend();await B.signOut()}catch(e){}
-      user=null;st={};dirty.clear();saveSt();p.hidden=true;updateUI();toast('יצאת מהמשתמש במכשיר הזה')};
+      user=null;st={};dirty.clear();saveSt();seen={};wr(SEEN,seen);p.hidden=true;updateUI();toast('יצאת מהמשתמש במכשיר הזה')};
   }
   p.hidden=false;return p;
 }
