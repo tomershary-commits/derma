@@ -101,13 +101,13 @@ function applyRemote(keys){
     // written by a device that had not yet received this device's last version of it (an open page on the computer
     // saving while the iPad's new mark was on its way; the two clocks differ): add both together, never replace
     if(cur!=null&&r.v!=null&&(isInk(k)||(r.b!=null&&sn>r.b))){
-      const v=joinStr(k,cur,r.v);
+      const v=joinStr(k,cur,r.v,r.b!=null&&r.b>=sn);
       if(v!==cur){setLocal(k,v);changed.push(k);if(isOpenKey(k))fresh.add(k)}
       if(v!==r.v){meta[k]=Math.max(Date.now(),(r.t||0)+1);dirty.add(k);again=true}else meta[k]=Math.max(meta[k]||0,r.t||0);
       continue}
     if(dirty.has(k)&&cur!=null&&r.v!=null){
       // both devices changed it: keep both, whatever the clocks say (an opened page may have saved a moment before the news arrived)
-      const v=joinStr(k,cur,r.v);
+      const v=joinStr(k,cur,r.v,r.b!=null&&r.b>=sn);
       if(v!==cur){setLocal(k,v);changed.push(k);if(isOpenKey(k))fresh.add(k)}meta[k]=Math.max(Date.now(),(r.t||0)+1);continue}
     if((r.t||0)>(meta[k]||0)){setLocal(k,r.v);changed.push(k);if(isOpenKey(k))fresh.add(k);meta[k]=r.t}
   }
@@ -122,19 +122,27 @@ function applyRemote(keys){
 // app version, a page left open, a stale save) can no longer take that line away.
 const ARR=['s','n','pg','im','tg'],XDAYS=90*864e5;
 function inkX(a,b){const x={},now=Date.now();for(const o of [a&&a.x,b&&b.x])if(o&&typeof o==='object')for(const id in o){const t=+o[id];if(!t||now-Math.abs(t)>XDAYS)continue;if(!(id in x)||Math.abs(t)>Math.abs(x[id]))x[id]=t}return x}
-function joinArr(A,B,x,newerB){const m=new Map(),out=[];const isO=v=>v&&typeof v==='object'&&v.id!=null;
-  for(const v of (Array.isArray(A)?A:[]))if(isO(v))m.set(String(v.id),v);
+// Removals made before 21.12.2026 13:40 UTC were not recorded. An item from before then that only ONE copy has is
+// kept only when that copy is the up-to-date one (curB: the incoming copy was written knowing this device's latest
+// version); otherwise it is something she erased long ago, and a stale copy (a phone opened after days) must not bring it back.
+const XSTART=Date.UTC(2026,11,21,13,40);
+const idTime=id=>{const S=String(id);for(const o of [0,1]){const t=parseInt(S.slice(o,o+8),36);if(t>1.6e12&&t<Date.now()+864e5)return t}return 0};
+function joinArr(A,B,x,newerB,curB){const m=new Map(),out=[],src=new Map();const isO=v=>v&&typeof v==='object'&&v.id!=null;
+  for(const v of (Array.isArray(A)?A:[]))if(isO(v)){m.set(String(v.id),v);src.set(String(v.id),'a')}
   for(const v of (Array.isArray(B)?B:[])){if(!isO(v))continue;const id=String(v.id),o=m.get(id);
-    if(!o){m.set(id,v);continue}
-    const w=Object.assign({},newerB?v:o),z=newerB?o:v;for(const k of ['s'])if(Array.isArray(w[k])||Array.isArray(z[k]))w[k]=joinArr(w[k],z[k],x,true);m.set(id,w)}
-  for(const [id,v] of m)if(!(x[id]>0))out.push(v);return out}
-function mergeInk(a,b){   // a = this device's copy, b = the incoming one
+    if(!o){m.set(id,v);src.set(id,'b');continue}src.set(id,'ab');
+    const w=Object.assign({},newerB?v:o),z=newerB?o:v;for(const k of ['s'])if(Array.isArray(w[k])||Array.isArray(z[k]))w[k]=joinArr(newerB?z[k]:w[k],newerB?w[k]:z[k],x,true,curB);m.set(id,w)}
+  for(const [id,v] of m){if(x[id]>0)continue;const sd=src.get(id);
+    if(sd!=='ab'&&(idTime(id)||0)<XSTART&&((sd==='a')===!!curB))continue;   // old item only in the out-of-date copy
+    out.push(v)}
+  return out}
+function mergeInk(a,b,curB){   // a = this device's copy, b = the incoming one; curB = b knew a's latest version
   if(!a||typeof a!=='object'||Array.isArray(a))return b;if(!b||typeof b!=='object'||Array.isArray(b))return a;
   const newerB=(+b.u||0)>=(+a.u||0),o=Object.assign({},newerB?a:b,newerB?b:a),x=inkX(a,b);
-  for(const k of ARR)if(Array.isArray(a[k])||Array.isArray(b[k]))o[k]=joinArr(a[k],b[k],x,newerB);
+  for(const k of ARR)if(Array.isArray(a[k])||Array.isArray(b[k]))o[k]=joinArr(a[k],b[k],x,newerB,curB);
   if(Object.keys(x).length)o.x=x;else delete o.x;return o}
 const isInk=k=>/^derm-ink-/.test(k);
-function joinStr(k,cur,rv){try{return JSON.stringify(isInk(k)?mergeInk(JSON.parse(cur),JSON.parse(rv)):deep(JSON.parse(rv),JSON.parse(cur)))}catch(e){return cur}}
+function joinStr(k,cur,rv,curB){try{return JSON.stringify(isInk(k)?mergeInk(JSON.parse(cur),JSON.parse(rv),curB):deep(JSON.parse(rv),JSON.parse(cur)))}catch(e){return cur}}
 // first sign-in of this device: keep both sides (objects merged, arrays joined, the account wins on plain values)
 function deep(a,b){
   if(Array.isArray(a)&&Array.isArray(b)){
