@@ -6,6 +6,11 @@ window.DERMA_FB={"apiKey": "AIzaSyC1PnMOYCFSO_8BGvyNUJKmJDSpW9if0m0", "authDomai
 // user to read and write only her own documents, so colleagues who use the site (with or without their own user)
 // never see her marks and never write into them. Someone who never signs in keeps working on local storage only:
 // the Firebase code is not even downloaded for them.
+// Two Firebase projects (2026-12-22, her choice): the owner's account stays in the first project (DERMA_FB) exactly as
+// before; everyone who registers since then goes to a separate project (DERMA_FB2, "derma-users"), so other people's
+// use can never eat into her free quota or touch her data. Sign-in tries her project first, then the users' one.
+// When DERMA_FB2 is set, a personal account is required on every page (the panel cannot be closed; offline, it can be
+// skipped for this visit). Local data is never deleted: marks made on a device are merged into the account at sign-in.
 // Merge rule: every synced key carries the time it last changed; the newer version wins. On the first sign-in of a
 // device, what it already had is merged with what is in the account (nothing is lost).
 (function(){
@@ -61,20 +66,24 @@ function plan(items){const out=[];let B=[],sz=0;const flush=()=>{if(B.length){ou
   flush();return out}
 
 // ---------- Firebase (loaded only for a device that signs in) ----------
-function backend(){
-  if(be)return be;
-  if(window.__dermaFbMock)return be=Promise.resolve(window.__dermaFbMock);
-  const C=window.DERMA_FB;if(!C||!C.apiKey)return Promise.reject(Object.assign(new Error('nocfg'),{code:'nocfg'}));
-  be=(async()=>{
+const BE={};
+const hasUsers=()=>!!(window.DERMA_FB2&&window.DERMA_FB2.apiKey);
+const proj=()=>st.proj==='u'?'u':'m';
+function backend(p){
+  p=p||proj();
+  if(BE[p])return BE[p];
+  if(window.__dermaFbMock)return BE[p]=Promise.resolve(window.__dermaFbMock[p]||window.__dermaFbMock);
+  const C=p==='u'?window.DERMA_FB2:window.DERMA_FB;if(!C||!C.apiKey)return Promise.reject(Object.assign(new Error('nocfg'),{code:'nocfg'}));
+  const be=BE[p]=(async()=>{
     const [A,U,F]=await Promise.all([import(SDK+'firebase-app.js'),import(SDK+'firebase-auth.js'),import(SDK+'firebase-firestore.js')]);
-    const app=A.initializeApp(C),auth=U.getAuth(app),db=F.getFirestore(app);
+    const app=p==='u'?A.initializeApp(C,'derma-users'):A.initializeApp(C),auth=U.getAuth(app),db=F.getFirestore(app);
     const col=uid=>F.collection(db,'users',uid,'keys');
     const rec=d=>{const x=d.data();return [x.k,{t:x.t||0,v:x.v==null?null:x.v}]};
     const ref=(uid,id)=>F.doc(db,'users',uid,'keys',id);
     return {
       onUser:cb=>U.onAuthStateChanged(auth,u=>cb(u?{uid:u.uid,email:u.email}:null)),
       signIn:(e,p)=>U.signInWithEmailAndPassword(auth,e,p),
-      signUp:(e,p)=>U.createUserWithEmailAndPassword(auth,e,p),
+      signUp:async(e,pw)=>{const r=await U.createUserWithEmailAndPassword(auth,e,pw);try{U.useDeviceLanguage(auth);await U.sendEmailVerification(r.user)}catch(_){}return r},
       reset:e=>U.sendPasswordResetEmail(auth,e),
       signOut:()=>U.signOut(auth),
       async getAll(uid){const s=await F.getDocs(col(uid));return collect(s.docs.map(d=>d.data()))},
@@ -83,7 +92,7 @@ function backend(){
         ch.add(x.k.startsWith('~p:')?x.k.slice(3):x.k.startsWith('~big:')?x.k.slice(5):x.k)});if(ch.size)cb(collect(s.docs.map(d=>d.data()),ch))},err)}
     };
   })();
-  be.catch(()=>{be=null});
+  be.catch(()=>{if(BE[p]===be)delete BE[p]});
   return be;
 }
 
@@ -174,10 +183,10 @@ async function push(){
     seen=rd(SEEN,{});for(const k of keys){const v=ls.getItem(k);items.push([k,{t:meta[k]||Date.now(),v,b:seen[k]||0}])}
     let bad=null;
     try{await B.put(user.uid,items);for(const[k,r] of items){pushedT[k]=r.t;seen[k]=r.t;dirty.delete(k);failedK.delete(k)}}
-    catch(e){if(e&&(e.code==='permission-denied'||e.code==='unauthenticated')){fail(e);bad=e}
+    catch(e){if(e&&(e.code==='permission-denied'||e.code==='unauthenticated'||e.code==='resource-exhausted')){fail(e);bad=e}
       else for(const it of items){try{await B.put(user.uid,[it]);pushedT[it[0]]=it[1].t;seen[it[0]]=it[1].t;dirty.delete(it[0]);failedK.delete(it[0])}catch(e2){bad=e2;failedK.add(it[0])}}}
     wr(SEEN,seen);
-    if(!bad)ok_();else if(!(bad.code==='permission-denied'||bad.code==='unauthenticated'))fail(bad);
+    if(!bad)ok_();else if(!(bad.code==='permission-denied'||bad.code==='unauthenticated'||bad.code==='resource-exhausted'))fail(bad);
     saveSt();
   })().finally(()=>{pushing=null});
   return pushing;
@@ -212,7 +221,7 @@ function idleReload(){
 function reloadKeep(){try{sessionStorage.setItem('derma-sync-y',JSON.stringify({p:location.pathname,y:scrollY}))}catch(e){}location.reload()}
 function start(){
   if(started)return started;
-  started=(window.DermaStore?window.DermaStore.ready.catch(()=>{}):Promise.resolve()).then(backend).then(B=>new Promise(res=>{
+  started=(window.DermaStore?window.DermaStore.ready.catch(()=>{}):Promise.resolve()).then(()=>backend()).then(B=>new Promise(res=>{
     let first=true;
     B.onUser(async u=>{
       if(unsub){try{unsub()}catch(e){}unsub=null}
@@ -223,6 +232,7 @@ function start(){
       updateUI();if(first){first=false;res(ch)}
     });
   })).catch(e=>{started=null;if(signed())fail(e);return []});
+  started._p=proj();
   return started;
 }
 
@@ -234,9 +244,9 @@ function toast(msg,bad){
   t.textContent=msg;t.className=bad?'bad':'';t.hidden=false;clearTimeout(t._h);t._h=setTimeout(()=>{t.hidden=true},bad?7000:3000);
 }
 function fail(e){
-  st.err=(e&&(e.code==='permission-denied'||e.code==='unauthenticated'))?'auth':'net';st.errAt=Date.now();saveSt();
+  st.err=(e&&(e.code==='permission-denied'||e.code==='unauthenticated'))?'auth':(e&&e.code==='resource-exhausted')?'quota':'net';st.errAt=Date.now();saveSt();
   if(document.body&&Date.now()-errShown>10*60e3){errShown=Date.now();
-    toast(st.err==='auth'?'⚠️ צריך להיכנס שוב למשתמש כדי לסנכרן.':'⚠️ אין חיבור כרגע. הסימונים נשמרו במכשיר הזה ויעלו כשיחזור החיבור.',true)}
+    toast(st.err==='auth'?'⚠️ צריך להיכנס שוב למשתמש כדי לסנכרן.':st.err==='quota'?'⚠️ הסנכרון עמוס כרגע. הכול נשמר במכשיר הזה ויעלה לחשבון כשיתפנה.':'⚠️ אין חיבור כרגע. הסימונים נשמרו במכשיר הזה ויעלו כשיחזור החיבור.',true)}
   updateUI();
 }
 function ok_(){st.err='';st.last=Date.now();saveSt();updateUI()}
@@ -254,6 +264,7 @@ const hm=t=>{const d=new Date(t);return d.toLocaleDateString('he-IL',{day:'numer
 function statusText(){
   if(!signed())return 'לא מחובר. נכנסים פעם אחת עם מייל וסיסמה, ומאז הסימונים מסתנכרנים לבד בין המכשירים שלך.';
   if(st.err==='auth')return '⚠️ צריך להיכנס שוב למשתמש.';
+  if(st.err==='quota')return '⚠️ הסנכרון עמוס כרגע'+(st.last?'. סונכרן לאחרונה '+hm(st.last):'')+'. הכול שמור במכשיר הזה ויעלה לבד.';
   if(st.err)return '⚠️ אין חיבור כרגע'+(st.last?'. סונכרן לאחרונה '+hm(st.last):'')+'. ינסה שוב לבד.';
   return '✓ מחובר'+(st.email?' כ-'+st.email:'')+(st.last?' · מסונכרן '+hm(st.last):'')+(dirty.size?' · עוד '+dirty.size+' שינויים ממתינים לשליחה':'')+(failedK.size?' · ⚠️ לא נשלח: '+[...failedK].join(', '):'');
 }
@@ -263,29 +274,40 @@ const ERR={'auth/invalid-credential':'המייל או הסיסמה לא נכונ
   'auth/invalid-email':'המייל לא נראה תקין.','auth/missing-password':'צריך להקליד סיסמה.','auth/too-many-requests':'יותר מדי ניסיונות. לחכות כמה דקות ולנסות שוב.',
   'auth/network-request-failed':'אין חיבור לאינטרנט כרגע.','auth/unauthorized-domain':'האתר עוד לא אושר בהגדרות Firebase (Authorized domains).','nocfg':'הסנכרון עוד לא הוגדר באתר.'};
 const errText=e=>ERR[e&&e.code]||('לא הצלחתי להתחבר. '+((e&&e.code)||'נסי שוב.'));
-function panel(){
+// a personal account is required once the separate users' project is configured (her choice, 2026-12-22)
+const SKIP='derma-acc-skip';
+const mustSign=()=>hasUsers()&&!signed()&&!document.getElementById('gate')&&!(()=>{try{return sessionStorage.getItem(SKIP)}catch(e){return null}})();
+const BADPW=new Set(['auth/invalid-credential','auth/wrong-password','auth/user-not-found','auth/invalid-login-credentials','auth/invalid-email']);
+function panel(force){
   css();let p=document.getElementById('ds-panel');
-  if(!p){p=document.createElement('div');p.id='ds-panel';p.hidden=true;p.addEventListener('click',e=>{if(e.target===p)p.hidden=true});document.body.appendChild(p)}
+  if(!p){p=document.createElement('div');p.id='ds-panel';p.hidden=true;p.addEventListener('click',e=>{if(e.target===p&&!p.dataset.force)p.hidden=true});document.body.appendChild(p)}
+  force=!!force&&!signed();if(force)p.dataset.force='1';else delete p.dataset.force;
   if(!signed()){
-    p.innerHTML='<div class="ds-box" role="dialog" aria-label="סנכרון בין המכשירים שלי"><h3>🔄 סנכרון בין המכשירים שלי</h3>'+
-    '<p class="ds-m">נכנסים פעם אחת בכל מכשיר (אייפד, פלאפון, מחשב) עם אותו מייל וסיסמה, ומאז מרקר, כתיבה בעט, פתקיות, דגלונים, מקום קריאה וחזרות מתעדכנים לבד בכל המכשירים. כל משתמש רואה רק את הסימונים שלו.</p>'+
+    p.innerHTML='<div class="ds-box" role="dialog" aria-modal="true" aria-label="'+(force?'משתמש אישי':'סנכרון בין המכשירים שלי')+'">'+
+    (force?'<h3>👋 משתמש אישי באתר</h3><p class="ds-m">כדי להשתמש באתר צריך משתמש אישי עם המייל שלך. הסימונים, הכתיבה בעט, הפתקים וההתקדמות נשמרים בחשבון שלך בלבד, ואף אחד אחר לא רואה אותם. כך הם גם מסתנכרנים בין כל המכשירים שלך.</p>'
+      :'<h3>🔄 סנכרון בין המכשירים שלי</h3><p class="ds-m">נכנסים פעם אחת בכל מכשיר (אייפד, פלאפון, מחשב) עם אותו מייל וסיסמה, ומאז מרקר, כתיבה בעט, פתקיות, דגלונים, מקום קריאה וחזרות מתעדכנים לבד בכל המכשירים. כל משתמש רואה רק את הסימונים שלו.</p>')+
     '<form id="ds-f" autocomplete="on"><label for="ds-em">מייל</label><input id="ds-em" type="email" autocomplete="username" autocapitalize="off" spellcheck="false" inputmode="email">'+
     '<label for="ds-pw">סיסמה</label><input id="ds-pw" type="password" autocomplete="current-password">'+
     '<div class="ds-e" id="ds-err"></div>'+
-    '<button type="submit" class="ds-b pri" id="ds-in">כניסה</button><button type="button" class="ds-b" id="ds-up">יצירת משתמש</button><button type="button" class="ds-b" id="ds-x">סגירה</button></form>'+
-    '<button type="button" class="ds-l" id="ds-rs">שכחתי סיסמה</button>'+
-    '<p class="ds-m">בפעם הראשונה: למלא מייל וסיסמה חדשה וללחוץ "יצירת משתמש". בשאר המכשירים: אותו מייל וסיסמה, ו"כניסה". הסימונים שכבר יש בכל מכשיר נשמרים ומתאחדים.</p></div>';
+    '<button type="submit" class="ds-b pri" id="ds-in">כניסה</button><button type="button" class="ds-b" id="ds-up">יצירת משתמש</button>'+(force?'':'<button type="button" class="ds-b" id="ds-x">סגירה</button>')+'</form>'+
+    '<button type="button" class="ds-l" id="ds-rs">שכחתי סיסמה</button>'+(force?' <button type="button" class="ds-l" id="ds-skip"'+(navigator.onLine===false?'':' hidden')+'>אין חיבור כרגע? להמשיך בינתיים בלי משתמש</button>':'')+
+    '<p class="ds-m">בפעם הראשונה: למלא מייל וסיסמה חדשה (6 תווים לפחות) וללחוץ "יצירת משתמש". יישלח אלייך מייל לאימות הכתובת. בשאר המכשירים: אותו מייל וסיסמה, ו"כניסה". הסימונים שכבר יש במכשיר נשמרים ומתאחדים עם החשבון.</p></div>';
     const $=s=>p.querySelector(s),er=$('#ds-err');
     const go=async(fn,msg)=>{const em=$('#ds-em').value.trim(),pw=$('#ds-pw').value;p.querySelectorAll('.ds-b').forEach(b=>b.disabled=true);er.textContent='מתחבר…';
-      try{const B=await backend();await fn(B,em,pw);await start();
+      try{const pj=await fn(em,pw);st.proj=pj;saveSt();if(started&&started._p!==pj)started=null;await start();
         if(!user)await new Promise(r=>{const t0=Date.now(),w=()=>user||Date.now()-t0>8000?r():setTimeout(w,150);w()});
         p.hidden=true;toast(msg);setTimeout(()=>location.reload(),900)}
-      catch(e){er.textContent=errText(e);p.querySelectorAll('.ds-b').forEach(b=>b.disabled=false)}};
-    $('#ds-f').onsubmit=e=>{e.preventDefault();go((B,em,pw)=>B.signIn(em,pw),'✓ נכנסת. הסימונים מסונכרנים.')};
-    $('#ds-up').onclick=()=>go((B,em,pw)=>B.signUp(em,pw),'✓ המשתמש נוצר. הסימונים מסונכרנים.');
-    $('#ds-x').onclick=()=>{p.hidden=true};
+      catch(e){er.textContent=errText(e);p.querySelectorAll('.ds-b').forEach(b=>b.disabled=false);const sk=$('#ds-skip');if(sk&&e&&e.code==='auth/network-request-failed')sk.hidden=false}};
+    // sign in: her (first) project, then the users' project; a new account always goes to the users' project when it exists
+    $('#ds-f').onsubmit=e=>{e.preventDefault();go(async(em,pw)=>{
+      try{await (await backend('m')).signIn(em,pw);return 'm'}
+      catch(e1){if(!hasUsers()||!BADPW.has(e1&&e1.code))throw e1;await (await backend('u')).signIn(em,pw);return 'u'}},'✓ נכנסת. הסימונים מסונכרנים.')};
+    $('#ds-up').onclick=()=>go(async(em,pw)=>{const pj=hasUsers()?'u':'m';await (await backend(pj)).signUp(em,pw);return pj},'✓ המשתמש נוצר. נשלח אלייך מייל לאימות הכתובת.');
+    if($('#ds-x'))$('#ds-x').onclick=()=>{p.hidden=true};
+    if($('#ds-skip'))$('#ds-skip').onclick=()=>{try{sessionStorage.setItem(SKIP,'1')}catch(e){}p.hidden=true;delete p.dataset.force;toast('אפשר להמשיך. הסימונים נשמרים במכשיר הזה, ובפעם הבאה שיהיה חיבור נבקש להיכנס.')};
     $('#ds-rs').onclick=async()=>{const em=$('#ds-em').value.trim();if(!em){er.textContent='להקליד קודם את המייל, ואז ללחוץ "שכחתי סיסמה".';return}
-      try{const B=await backend();await B.reset(em);er.textContent='נשלח מייל לאיפוס הסיסמה. לבדוק גם בספאם.'}catch(e){er.textContent=errText(e)}};
+      // the reset goes to every project (the address exists in only one of them; the other quietly sends nothing)
+      try{await (await backend('m')).reset(em);if(hasUsers())try{await (await backend('u')).reset(em)}catch(_){}er.textContent='נשלח מייל לאיפוס הסיסמה. לבדוק גם בספאם.'}catch(e){er.textContent=errText(e)}};
   }else{
     p.innerHTML='<div class="ds-box" role="dialog" aria-label="סנכרון בין המכשירים שלי"><h3>🔄 סנכרון בין המכשירים שלי</h3><p data-ds-status></p>'+
     '<button type="button" class="ds-b pri" id="ds-now">לסנכרן עכשיו</button><button type="button" class="ds-b" id="ds-off">יציאה מהמשתמש</button><button type="button" class="ds-b" id="ds-x">סגירה</button>'+
@@ -296,7 +318,7 @@ function panel(){
       try{await start();const B=await backend();if(!user)throw Object.assign(new Error('auth'),{code:'unauthenticated'});const ch=await initial(B,user);toast(dirty.size?'⚠️ עוד '+dirty.size+' שינויים לא נשלחו'+(st.err?' (אין חיבור)':'')+'. ינסה שוב לבד.':ch.length?'✓ עודכן מהמכשיר השני':'✓ הכול מסונכרן',!!dirty.size);if(ch.length)setTimeout(reloadKeep,900)}catch(e){fail(e)}b.disabled=false;updateUI()};
     p.querySelector('#ds-off').onclick=async()=>{if(!confirm('לצאת מהמשתמש במכשיר הזה? הסימונים יישארו במכשיר, אבל לא יתעדכנו יותר משאר המכשירים עד הכניסה הבאה.'))return;
       try{await push()}catch(e){}try{const B=await backend();await B.signOut()}catch(e){}
-      user=null;st={};dirty.clear();saveSt();seen={};wr(SEEN,seen);p.hidden=true;updateUI();toast('יצאת מהמשתמש במכשיר הזה')};
+      user=null;st={};dirty.clear();saveSt();seen={};wr(SEEN,seen);p.hidden=true;updateUI();toast('יצאת מהמשתמש במכשיר הזה');if(mustSign())setTimeout(()=>panel(true),1200)};
   }
   p.hidden=false;return p;
 }
@@ -305,6 +327,7 @@ function panel(){
 function attach(){
   if(!document.body){document.addEventListener('DOMContentLoaded',attach,{once:true});return}
   css();updateUI();
+  if(mustSign())setTimeout(()=>{if(mustSign())panel(true)},300);
   if(!document.__dsv){document.__dsv=1;document.addEventListener('visibilitychange',()=>{
     if(document.hidden){if(user&&dirty.size){clearTimeout(pushT);push()}}
     else if(pendingReload&&!document.getElementById('gate'))idleReload()})}
@@ -316,6 +339,7 @@ addEventListener('pagehide',()=>{if(user&&dirty.size)push()});
 addEventListener('online',()=>{if(user&&dirty.size)push()});
 window.DermaSync={_t:{collect,plan,deep,mergeInk},
   linked:signed,panel,status:statusText,push,_attach:attach,
+  email:()=>signed()&&st.email||'',project:()=>signed()?proj():'',required:hasUsers,
   // the login shell waits for this (at most a few seconds) so the page opens with the newest marks
   ready(ms){if(!signed())return Promise.resolve();return Promise.race([start(),new Promise(r=>setTimeout(r,ms||2500))])}
 };
