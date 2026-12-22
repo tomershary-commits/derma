@@ -10,12 +10,29 @@ const SP=Storage.prototype,G=SP.getItem,S=SP.setItem,R=SP.removeItem,K=SP.key,LD
 const M=new Map(),W=new Set(),pend=new Map();let db=null,on=true,ok=false,kc=null;
 const BIG=(k,v)=>typeof k==='string'&&(/^derm-(ink|img)-/.test(k)||(v!=null&&String(v).length>150000));
 const isQ=e=>e&&(e.name==='QuotaExceededError'||e.code===22||e.code===1014);
-function put(k,v){if(!ok){pend.set(k,v);return Promise.resolve()}
-  return new Promise(res=>{try{const tx=db.transaction('kv','readwrite'),s=tx.objectStore('kv');v==null?s.delete(k):s.put(v,k);tx.oncomplete=()=>res(true);tx.onerror=tx.onabort=()=>res(false)}catch(e){res(false)}})}
+function put1(k,v){return new Promise(res=>{try{const tx=db.transaction('kv','readwrite'),s=tx.objectStore('kv');v==null?s.delete(k):s.put(v,k);tx.oncomplete=()=>res(true);tx.onerror=tx.onabort=()=>res(false)}catch(e){res(false)}})}
+function openDb(){return new Promise(res=>{let r;try{r=indexedDB.open('derma-store',1)}catch(e){res(null);return}
+  r.onupgradeneeded=()=>{try{r.result.createObjectStore('kv')}catch(e){}};r.onsuccess=()=>res(r.result);r.onerror=r.onblocked=()=>res(null);setTimeout(()=>res(null),4000)})}
+// Safari can drop the page's connection to IndexedDB after the app was open a long time (2026-12-22: her last 10 minutes
+// of writing were missing after the iPad reloaded the page, and came back only from the synced copy). A failed write
+// now reconnects and tries again with the newest value; if that fails too, the value goes to localStorage
+// (listed in derma-store-fb, preferred over IndexedDB at the next start) and she is warned.
+const FBK='derma-store-fb';let fb=[];try{fb=JSON.parse(G.call(ls,FBK)||'[]')||[]}catch(e){fb=[]}
+function warn(){try{const t='⚠️ הכתיבה האחרונה לא נשמרה במכשיר הזה. אם הסנכרון מחובר היא שמורה בחשבון. כדאי לסגור ולפתוח את האפליקציה.';let w=document.getElementById('warn');
+  if(!w){w=document.createElement('div');w.id='derma-store-warn';w.style.cssText='position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:99999;background:#fff3cd;color:#664d03;border:1px solid #e0c36a;border-radius:10px;padding:8px 12px;font:600 14px system-ui;direction:rtl';(document.body||document.documentElement).appendChild(w)}
+  w.textContent=t;w.hidden=false}catch(e){}}
+let healing=null;
+async function put(k,v){if(!ok){pend.set(k,v);return true}
+  if(await put1(k,v)){if(fb.includes(k)){fb=fb.filter(x=>x!==k);try{fb.length?S.call(ls,FBK,JSON.stringify(fb)):R.call(ls,FBK)}catch(e){}try{R.call(ls,k)}catch(e){}}return true}
+  if(!healing)healing=openDb().then(d=>{healing=null;if(d){try{db.close()}catch(e){}db=d}return !!d});await healing;
+  const cur=M.has(k)?M.get(k):null;   // the newest value, not the one that failed
+  if(await put1(k,cur))return true;
+  try{if(cur==null)R.call(ls,k);else S.call(ls,k,cur);if(!fb.includes(k)){fb.push(k);S.call(ls,FBK,JSON.stringify(fb))}return true}catch(e){}
+  warn();return false}
 function keep(k,v){v=String(v);M.set(k,v);W.add(k);kc=null;return put(k,v)}
 SP.getItem=function(k){if(this===ls&&on&&M.has(k))return M.get(k);return G.call(this,k)};
 SP.setItem=function(k,v){
-  if(this===ls&&on&&BIG(k,v)){keep(k,v);if(ok){try{R.call(ls,k)}catch(e){}}return}
+  if(this===ls&&on&&BIG(k,v)){keep(k,v);if(ok&&!fb.includes(k)){try{R.call(ls,k)}catch(e){}}return}
   try{if(this===ls&&M.has(k)){M.delete(k);kc=null;put(k,null)}return S.call(this,k,v)}
   catch(e){if(this===ls&&on&&isQ(e)){keep(k,v);try{R.call(ls,k)}catch(_){}return}throw e}};
 SP.removeItem=function(k){if(this===ls&&M.has(k)){M.delete(k);W.add(k);kc=null;put(k,null)}return R.call(this,k)};
@@ -32,8 +49,8 @@ const ready=new Promise(res=>{let r;try{r=indexedDB.open('derma-store',1)}catch(
     ok=true;for(const[k,v] of pend)await put(k,v);pend.clear();
     // move what is already in localStorage (removed there only after IndexedDB confirmed the copy)
     const mv=[];const n=LD.get.call(ls);for(let i=0;i<n;i++){const k=K.call(ls,i);if(k==null)continue;const v=G.call(ls,k);if(BIG(k,v))mv.push([k,v])}
-    for(const[k,v] of mv){if(!M.has(k)){M.set(k,v);kc=null;if(await put(k,v))try{R.call(ls,k)}catch(e){}}else try{R.call(ls,k)}catch(e){}}
-    for(const k of M.keys())if(G.call(ls,k)!=null)try{R.call(ls,k)}catch(e){}
+    for(const[k,v] of mv){if(fb.includes(k)){M.set(k,v);kc=null;if(await put(k,v))try{R.call(ls,k)}catch(e){}}else if(!M.has(k)){M.set(k,v);kc=null;if(await put(k,v))try{R.call(ls,k)}catch(e){}}else try{R.call(ls,k)}catch(e){}}
+    for(const k of M.keys())if(G.call(ls,k)!=null&&!fb.includes(k))try{R.call(ls,k)}catch(e){}
     kc=null;return true});
 window.DermaStore={ready,get on(){return on},size(){let n=0;for(const v of M.values())n+=v.length;return n}};
 })();
