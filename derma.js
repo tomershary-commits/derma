@@ -49,7 +49,45 @@
   const ready=()=>(window.DermaStore?window.DermaStore.ready.catch(()=>{}):Promise.resolve()).then(()=>window.DermaSync?window.DermaSync.ready(600).catch(()=>{}):null);
   function gate(msg){
     $('loading').hidden=true;$('gate').hidden=false;const lb=$('lbar');if(lb)lb.hidden=true;$('err').textContent=msg||'';
+    if(approval()){acctGate('',true);return}
     setTimeout(()=>$('pw').focus(),50);
+  }
+
+  // ---------- approved accounts only (active once the users' project is configured, see sync.js) ----------
+  // The page key comes from the signed-in account when the owner has approved it; the owner can still type her password.
+  const approval=()=>!!(window.DERMA_FB2&&window.DERMA_FB2.apiKey&&window.DermaSync&&window.DermaSync.access);
+  const MSG={out:'כדי לפתוח את האתר צריך משתמש אישי, ומנהלת האתר מאשרת כל משתמש חדש.',
+    pending:'⏳ הבקשה שלך נשלחה וממתינה לאישור. אחרי האישור האתר ייפתח כאן.',rejected:'הבקשה לגישה לא אושרה.',
+    revoked:'הגישה לאתר בוטלה.',offline:'אין חיבור לאינטרנט כרגע. נסי שוב כשיש חיבור.',owner:'המפתח עוד לא פורסם לחשבון. להיכנס עם סיסמת הבעלים.'};
+  function acctGate(why,pwLink){
+    $('loading').hidden=true;$('gate').hidden=false;const lb=$('lbar');if(lb)lb.hidden=true;
+    const S=window.DermaSync,f=$('f');let a=$('acct');
+    const sub=document.querySelector('#gate > p');if(sub)sub.textContent='סיכומי רפואת עור למחלקה.';
+    if(!a){a=document.createElement('div');a.id='acct';a.style.cssText='width:100%;display:flex;flex-direction:column;gap:10px';f.parentNode.insertBefore(a,f)}
+    if(!why)why=S.linked()?'pending':'out';
+    const signedIn=S.linked(),em=S.email&&S.email();
+    a.innerHTML='<p>'+MSG[why]+'</p>'+(signedIn&&em?'<p style="font-size:.85rem">מחובר: <bdi></bdi></p>':'')+
+      (why==='out'?'<button type="button" id="ac-in">כניסה או הרשמה</button>':'')+
+      (why==='pending'||why==='offline'?'<button type="button" id="ac-re">לבדוק שוב</button>':'')+
+      (signedIn?'<button type="button" id="ac-out" style="background:var(--surface);color:var(--fg);border:1px solid var(--line)">יציאה מהמשתמש</button>':'')+
+      '<button type="button" id="ac-pw" style="background:none;color:var(--accent);text-decoration:underline;font-weight:400;padding:4px">יש לי סיסמת בעלים</button>';
+    if(signedIn&&em)a.querySelector('bdi').textContent=em;
+    f.hidden=why!=='owner';
+    const on=(id,fn)=>{const b=a.querySelector('#'+id);if(b)b.onclick=fn};
+    on('ac-in',()=>S.panel(true));on('ac-re',()=>location.reload());
+    on('ac-out',async()=>{try{await S.signOut()}catch(_){}location.reload()});
+    on('ac-pw',()=>{f.hidden=false;setTimeout(()=>$('pw').focus(),50)});
+  }
+  async function viaAccount(){
+    const S=window.DermaSync;if(!S.linked()){acctGate('out');return null}
+    $('lmsg').textContent='בודקת את הגישה שלך…';
+    await S.ready(5000).catch(()=>{});
+    const r=await S.access.key().catch(()=>({why:'offline'}));
+    if(r.k)return r.k;
+    if(r.why==='out'){acctGate('out');return null}
+    if(r.why==='none'){let nm='';try{nm=localStorage.getItem('derma-acc-name')||''}catch(_){}
+      try{await S.access.request(nm);acctGate('pending')}catch(_){acctGate('offline')}return null}
+    acctGate(r.why);return null;
   }
 
   $('f').addEventListener('submit',async e=>{
@@ -68,12 +106,16 @@
 
   (async()=>{
     let raw=getKey();
-    if(!raw){gate();return}
+    if(!raw){if(!approval()){gate();return}raw=await viaAccount();if(!raw)return}
     let buf;
     try{buf=await getPayload()}catch(_){$('lmsg').textContent='אין חיבור לאינטרנט, והעמוד הזה עוד לא נשמר במכשיר. נסי שוב כשיש חיבור.';return}
     let html;
     try{html=await decrypt(raw,buf)}
-    catch(_){dropKey();gate('הסיסמה השתנתה. הקלידי את הסיסמה החדשה.');return}
+    catch(_){dropKey();
+      if(!approval()){gate('הסיסמה השתנתה. הקלידי את הסיסמה החדשה.');return}
+      // the key changed (approval mode switched on, or a new key): ask the account for the current one
+      const k=await viaAccount();if(!k)return;
+      try{html=await decrypt(k,buf);raw=k}catch(_){acctGate('owner');return}}
     setKey(raw);await ready();show(html);
   })();
 })();
