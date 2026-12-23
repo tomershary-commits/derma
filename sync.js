@@ -1,5 +1,6 @@
 window.DERMA_FB={"apiKey": "AIzaSyC1PnMOYCFSO_8BGvyNUJKmJDSpW9if0m0", "authDomain": "derma-32db1.firebaseapp.com", "projectId": "derma-32db1", "storageBucket": "derma-32db1.firebasestorage.app", "messagingSenderId": "785845859487", "appId": "1:785845859487:web:46da8fde5796f029d09eaa"};
 window.DERMA_FB2={"apiKey": "AIzaSyCKaQrL9dLDxpKM43BDRQGObhCBSvwvHUU", "authDomain": "derma-users.firebaseapp.com", "projectId": "derma-users", "storageBucket": "derma-users.firebasestorage.app", "messagingSenderId": "1072307854024", "appId": "1:1072307854024:web:90d5b3e5690671638263fd"};
+window.DERMA_NOTIFY="548c2e82f0d80925e386ed605c56effc";
 // Derma sync: keeps marks, notes, flags, handwriting, reading position and study progress the same on all of the
 // owner's devices. She signs in ONCE on each device with an e-mail and password (Firebase Authentication); after that
 // every change goes up within a second or two and the other devices get it live.
@@ -351,10 +352,18 @@ const access={
     try{const d=await B.get('config/site');if(d&&d.k)return {k:d.k}}catch(e){if(!(e&&e.code==='permission-denied'))return {why:'offline'}}
     if(proj()!=='u')return {why:'owner'};
     try{const r=await B.get('requests/'+st.uid);return {why:r?(r.status||'pending'):'none'}}catch(e){return {why:'offline'}}},
-  async request(name){const B=await backend('u');await B.set('requests/'+st.uid,{email:st.email||'',name:String(name||'').slice(0,80),t:Date.now(),status:'pending'})},
+  async request(name){const B=await backend('u');await B.set('requests/'+st.uid,{email:st.email||'',name:String(name||'').slice(0,80),t:Date.now(),status:'pending'});notifyOwner()},
   // false only when the database answers that this account is no longer approved
   async still(){if(!signed()||proj()!=='u')return true;try{const B=await backend();return !!(await B.get('approved/'+st.uid))}catch(e){return true}}
 };
+// a short e-mail to the owner that a request is waiting (her ask 2026-12-23). It names nobody: the applicant's name
+// and e-mail stay in the database, and the owner sees them in her management screen. DERMA_NOTIFY is the
+// FormSubmit alias of the bug-report page (not her address), written into this file by build.py.
+function notifyOwner(){const to=window.DERMA_NOTIFY;if(!to)return;
+  try{fetch('https://formsubmit.co/ajax/'+to,{method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json'},
+    body:JSON.stringify({_subject:'Derma: בקשת גישה חדשה ממתינה לאישור',_template:'box',_captcha:'false',
+      'הודעה':'מישהי נרשמה לאתר ומחכה לאישור שלך. לאישור: לפתוח את האתר, "🔄 סנכרון" ואז "👥 ניהול משתמשים".',
+      'קישור':'https://tomershary-commits.github.io/derma/'})}).catch(()=>{})}catch(e){}}
 async function checkRevoked(){
   if(!hasUsers()||!signed()||proj()!=='u'||document.getElementById('gate')||navigator.onLine===false)return;
   if(!(await access.still())){dropSiteKey();toast('⚠️ הגישה לאתר בוטלה. אפשר לפנות למנהלת האתר.',true);setTimeout(()=>location.reload(),2500)}
