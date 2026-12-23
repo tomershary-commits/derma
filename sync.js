@@ -1,4 +1,5 @@
 window.DERMA_FB={"apiKey": "AIzaSyC1PnMOYCFSO_8BGvyNUJKmJDSpW9if0m0", "authDomain": "derma-32db1.firebaseapp.com", "projectId": "derma-32db1", "storageBucket": "derma-32db1.firebasestorage.app", "messagingSenderId": "785845859487", "appId": "1:785845859487:web:46da8fde5796f029d09eaa"};
+window.DERMA_FB2={"apiKey": "AIzaSyCKaQrL9dLDxpKM43BDRQGObhCBSvwvHUU", "authDomain": "derma-users.firebaseapp.com", "projectId": "derma-users", "storageBucket": "derma-users.firebasestorage.app", "messagingSenderId": "1072307854024", "appId": "1:1072307854024:web:90d5b3e5690671638263fd"};
 // Derma sync: keeps marks, notes, flags, handwriting, reading position and study progress the same on all of the
 // owner's devices. She signs in ONCE on each device with an e-mail and password (Firebase Authentication); after that
 // every change goes up within a second or two and the other devices get it live.
@@ -80,8 +81,18 @@ function backend(p){
     const col=uid=>F.collection(db,'users',uid,'keys');
     const rec=d=>{const x=d.data();return [x.k,{t:x.t||0,v:x.v==null?null:x.v}]};
     const ref=(uid,id)=>F.doc(db,'users',uid,'keys',id);
+    const P=path=>F.doc(db,...path.split('/'));
     return {
       onUser:cb=>U.onAuthStateChanged(auth,u=>cb(u?{uid:u.uid,email:u.email}:null)),
+      // access approval (2026-12-22, her ask): small documents outside users/<uid>
+      me:async()=>{await auth.authStateReady();const u=auth.currentUser;return u?{uid:u.uid,email:u.email,verified:u.emailVerified}:null},
+      refresh:async()=>{const u=auth.currentUser;if(!u)return null;await u.reload();await u.getIdToken(true);return {uid:u.uid,email:u.email,verified:u.emailVerified}},
+      verify:async()=>{const u=auth.currentUser;if(u){U.useDeviceLanguage(auth);await U.sendEmailVerification(u)}},
+      signInOnly:(e,pw)=>U.signInWithEmailAndPassword(auth,e,pw),
+      get:async path=>{const d=await F.getDoc(P(path));return d.exists()?d.data():null},
+      set:(path,data)=>F.setDoc(P(path),data,{merge:true}),
+      del:path=>F.deleteDoc(P(path)),
+      list:async path=>{const q=await F.getDocs(F.collection(db,...path.split('/')));return q.docs.map(d=>Object.assign({id:d.id},d.data()))},
       signIn:(e,p)=>U.signInWithEmailAndPassword(auth,e,p),
       signUp:async(e,pw)=>{const r=await U.createUserWithEmailAndPassword(auth,e,pw);try{U.useDeviceLanguage(auth);await U.sendEmailVerification(r.user)}catch(_){}return r},
       reset:e=>U.sendPasswordResetEmail(auth,e),
@@ -230,6 +241,7 @@ function start(){
       let ch=[];try{ch=await initial(B,u)}catch(e){fail(e)}
       unsub=B.listen(u.uid,keys=>onRemote(applyRemote(keys)),e=>fail(e));
       updateUI();if(first){first=false;res(ch)}
+      checkRevoked();
     });
   })).catch(e=>{started=null;if(signed())fail(e);return []});
   started._p=proj();
@@ -286,7 +298,7 @@ function panel(force){
     p.innerHTML='<div class="ds-box" role="dialog" aria-modal="true" aria-label="'+(force?'משתמש אישי':'סנכרון בין המכשירים שלי')+'">'+
     (force?'<h3>👋 משתמש אישי באתר</h3><p class="ds-m">כדי להשתמש באתר צריך משתמש אישי עם המייל שלך. הסימונים, הכתיבה בעט, הפתקים וההתקדמות נשמרים בחשבון שלך בלבד, ואף אחד אחר לא רואה אותם. כך הם גם מסתנכרנים בין כל המכשירים שלך.</p>'
       :'<h3>🔄 סנכרון בין המכשירים שלי</h3><p class="ds-m">נכנסים פעם אחת בכל מכשיר (אייפד, פלאפון, מחשב) עם אותו מייל וסיסמה, ומאז מרקר, כתיבה בעט, פתקיות, דגלונים, מקום קריאה וחזרות מתעדכנים לבד בכל המכשירים. כל משתמש רואה רק את הסימונים שלו.</p>')+
-    '<form id="ds-f" autocomplete="on"><label for="ds-em">מייל</label><input id="ds-em" type="email" autocomplete="username" autocapitalize="off" spellcheck="false" inputmode="email">'+
+    '<form id="ds-f" autocomplete="on">'+(force&&hasUsers()?'<label for="ds-nm">שם מלא (בהרשמה, כדי שידעו מי ביקשה גישה)</label><input id="ds-nm" type="text" autocomplete="name" style="direction:rtl;text-align:right">':'')+'<label for="ds-em">מייל</label><input id="ds-em" type="email" autocomplete="username" autocapitalize="off" spellcheck="false" inputmode="email">'+
     '<label for="ds-pw">סיסמה</label><input id="ds-pw" type="password" autocomplete="current-password">'+
     '<div class="ds-e" id="ds-err"></div>'+
     '<button type="submit" class="ds-b pri" id="ds-in">כניסה</button><button type="button" class="ds-b" id="ds-up">יצירת משתמש</button>'+(force?'':'<button type="button" class="ds-b" id="ds-x">סגירה</button>')+'</form>'+
@@ -302,7 +314,7 @@ function panel(force){
     $('#ds-f').onsubmit=e=>{e.preventDefault();go(async(em,pw)=>{
       try{await (await backend('m')).signIn(em,pw);return 'm'}
       catch(e1){if(!hasUsers()||!BADPW.has(e1&&e1.code))throw e1;await (await backend('u')).signIn(em,pw);return 'u'}},'✓ נכנסת. הסימונים מסונכרנים.')};
-    $('#ds-up').onclick=()=>go(async(em,pw)=>{const pj=hasUsers()?'u':'m';await (await backend(pj)).signUp(em,pw);return pj},'✓ המשתמש נוצר. נשלח אלייך מייל לאימות הכתובת.');
+    $('#ds-up').onclick=()=>go(async(em,pw)=>{const pj=hasUsers()?'u':'m';const nm=$('#ds-nm');if(nm){try{O.set.call(ls,'derma-acc-name',nm.value.trim())}catch(e){}}await (await backend(pj)).signUp(em,pw);return pj},'✓ המשתמש נוצר. נשלח אלייך מייל לאימות הכתובת.');
     if($('#ds-x'))$('#ds-x').onclick=()=>{p.hidden=true};
     if($('#ds-skip'))$('#ds-skip').onclick=()=>{try{sessionStorage.setItem(SKIP,'1')}catch(e){}p.hidden=true;delete p.dataset.force;toast('אפשר להמשיך. הסימונים נשמרים במכשיר הזה, ובפעם הבאה שיהיה חיבור נבקש להיכנס.')};
     $('#ds-rs').onclick=async()=>{const em=$('#ds-em').value.trim();if(!em){er.textContent='להקליד קודם את המייל, ואז ללחוץ "שכחתי סיסמה".';return}
@@ -310,24 +322,98 @@ function panel(force){
       try{await (await backend('m')).reset(em);if(hasUsers())try{await (await backend('u')).reset(em)}catch(_){}er.textContent='נשלח מייל לאיפוס הסיסמה. לבדוק גם בספאם.'}catch(e){er.textContent=errText(e)}};
   }else{
     p.innerHTML='<div class="ds-box" role="dialog" aria-label="סנכרון בין המכשירים שלי"><h3>🔄 סנכרון בין המכשירים שלי</h3><p data-ds-status></p>'+
-    '<button type="button" class="ds-b pri" id="ds-now">לסנכרן עכשיו</button><button type="button" class="ds-b" id="ds-off">יציאה מהמשתמש</button><button type="button" class="ds-b" id="ds-x">סגירה</button>'+
+    '<button type="button" class="ds-b pri" id="ds-now">לסנכרן עכשיו</button><button type="button" class="ds-b" id="ds-off">יציאה מהמשתמש</button>'+(hasUsers()&&proj()==='m'?'<button type="button" class="ds-b" id="ds-adm">👥 ניהול משתמשים</button>':'')+'<button type="button" class="ds-b" id="ds-x">סגירה</button>'+
     '<p class="ds-m">במכשיר נוסף: נכנסים לאתר, לוחצים כאן "🔄 סנכרון", ומתחברים עם אותו מייל וסיסמה.</p></div>';
     updateUI();
     p.querySelector('#ds-x').onclick=()=>{p.hidden=true};
+    if(p.querySelector('#ds-adm'))p.querySelector('#ds-adm').onclick=()=>admin();
     p.querySelector('#ds-now').onclick=async()=>{const b=p.querySelector('#ds-now');b.disabled=true;
       try{await start();const B=await backend();if(!user)throw Object.assign(new Error('auth'),{code:'unauthenticated'});const ch=await initial(B,user);toast(dirty.size?'⚠️ עוד '+dirty.size+' שינויים לא נשלחו'+(st.err?' (אין חיבור)':'')+'. ינסה שוב לבד.':ch.length?'✓ עודכן מהמכשיר השני':'✓ הכול מסונכרן',!!dirty.size);if(ch.length)setTimeout(reloadKeep,900)}catch(e){fail(e)}b.disabled=false;updateUI()};
     p.querySelector('#ds-off').onclick=async()=>{if(!confirm('לצאת מהמשתמש במכשיר הזה? הסימונים יישארו במכשיר, אבל לא יתעדכנו יותר משאר המכשירים עד הכניסה הבאה.'))return;
-      try{await push()}catch(e){}try{const B=await backend();await B.signOut()}catch(e){}
-      user=null;st={};dirty.clear();saveSt();seen={};wr(SEEN,seen);p.hidden=true;updateUI();toast('יצאת מהמשתמש במכשיר הזה');if(mustSign())setTimeout(()=>panel(true),1200)};
+      await signOutHere();p.hidden=true;updateUI();toast('יצאת מהמשתמש במכשיר הזה');if(mustSign())setTimeout(()=>panel(true),1200)};
   }
   p.hidden=false;return p;
 }
 
+
+// ---------- access approval (2026-12-23, her ask: "אאשר כל משתמש שנרשם") ----------
+// When the users' project exists, the pages are encrypted with a key that nobody can work out from a shared password:
+// it is kept in config/site, which the database rules let only approved users (and the owner) read. A new user signs
+// up, a request goes to requests/<uid>, and the owner approves it from "👥 ניהול משתמשים" (approved/<uid>).
+// Revoking removes approved/<uid>: the device then forgets the key the next time it opens a page online.
+const esc=x=>String(x==null?'':x).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const siteKey=()=>{let v=null;try{v=ls.getItem('derma-key')}catch(e){}if(v)return v;const m=document.cookie.match(/(?:^|; )derma_key=([^;]+)/);return m?decodeURIComponent(m[1]):null};
+function dropSiteKey(){try{ls.removeItem('derma-key')}catch(e){}try{document.cookie='derma_key=;path='+location.pathname.replace(/[^/]*$/,'')+';max-age=0'}catch(e){}}
+const access={
+  // the site key for the account signed in here: {k} or {why:'none'|'pending'|'rejected'|'revoked'|'owner'|'offline'|'out'}
+  async key(){
+    if(!signed())return {why:'out'};let B;try{B=await backend()}catch(e){return {why:'offline'}}
+    try{const d=await B.get('config/site');if(d&&d.k)return {k:d.k}}catch(e){if(!(e&&e.code==='permission-denied'))return {why:'offline'}}
+    if(proj()!=='u')return {why:'owner'};
+    try{const r=await B.get('requests/'+st.uid);return {why:r?(r.status||'pending'):'none'}}catch(e){return {why:'offline'}}},
+  async request(name){const B=await backend('u');await B.set('requests/'+st.uid,{email:st.email||'',name:String(name||'').slice(0,80),t:Date.now(),status:'pending'})},
+  // false only when the database answers that this account is no longer approved
+  async still(){if(!signed()||proj()!=='u')return true;try{const B=await backend();return !!(await B.get('approved/'+st.uid))}catch(e){return true}}
+};
+async function checkRevoked(){
+  if(!hasUsers()||!signed()||proj()!=='u'||document.getElementById('gate')||navigator.onLine===false)return;
+  if(!(await access.still())){dropSiteKey();toast('⚠️ הגישה לאתר בוטלה. אפשר לפנות למנהלת האתר.',true);setTimeout(()=>location.reload(),2500)}
+}
+
+// ---------- owner's screen: approve, reject, revoke ----------
+// She manages from her own account in the users' project (same e-mail, created once from this screen); the
+// database rules name her e-mail as the only one allowed to approve.
+async function admin(){
+  css();let p=document.getElementById('ds-panel');
+  if(!p){p=document.createElement('div');p.id='ds-panel';document.body.appendChild(p);p.addEventListener('click',e=>{if(e.target===p&&!p.dataset.force)p.hidden=true})}
+  delete p.dataset.force;p.hidden=false;
+  const box=h=>{p.innerHTML='<div class="ds-box" role="dialog" aria-modal="true" aria-label="ניהול משתמשים"><h3>👥 ניהול משתמשים</h3>'+h+'<div class="ds-e" id="ad-err"></div><button type="button" class="ds-b" id="ad-x">סגירה</button></div>';
+    p.querySelector('#ad-x').onclick=()=>{p.hidden=true}};
+  const err=t=>{const e=p.querySelector('#ad-err');if(e)e.textContent=t};
+  let B;try{B=await backend('u')}catch(e){box('<p>'+esc(errText(e))+'</p>');return}
+  let me=await B.me().catch(()=>null);
+  if(!me){
+    box('<p class="ds-m">פעם אחת בכל מכשיר: כניסה לחשבון המנהלת בפרויקט המשתמשים, עם המייל שכתוב בכללי Firebase. בפעם הראשונה ליצור אותו כאן (יישלח מייל אימות).</p>'+
+      '<label for="ad-em">מייל</label><input id="ad-em" type="email" autocomplete="username" value="'+esc(st.email||'')+'"><label for="ad-pw">סיסמה</label><input id="ad-pw" type="password" autocomplete="current-password">'+
+      '<button type="button" class="ds-b pri" id="ad-in">כניסה</button><button type="button" class="ds-b" id="ad-up">יצירת חשבון מנהלת</button>');
+    const go=async up=>{err('מתחבר…');try{const em=p.querySelector('#ad-em').value.trim(),pw=p.querySelector('#ad-pw').value;if(up)await B.signUp(em,pw);else await B.signInOnly(em,pw);admin()}catch(e){err(errText(e))}};
+    p.querySelector('#ad-in').onclick=()=>go(false);p.querySelector('#ad-up').onclick=()=>go(true);return}
+  if(!me.verified){
+    box('<p>נשלח מייל אימות אל <bdi>'+esc(me.email)+'</bdi>. ללחוץ על הקישור במייל (לבדוק גם בספאם), ואז "בדקתי".</p><button type="button" class="ds-b pri" id="ad-ok">בדקתי</button><button type="button" class="ds-b" id="ad-re">לשלוח שוב</button>');
+    p.querySelector('#ad-ok').onclick=async()=>{try{await B.refresh()}catch(e){}admin()};
+    p.querySelector('#ad-re').onclick=async()=>{try{await B.verify();err('נשלח שוב.')}catch(e){err(errText(e))}};return}
+  box('<p class="ds-m">טוען…</p>');
+  let reqs,apr,cfg;
+  try{[reqs,apr,cfg]=await Promise.all([B.list('requests'),B.list('approved'),B.get('config/site')])}
+  catch(e){box('<p>⚠️ אין הרשאת ניהול לחשבון <bdi>'+esc(me.email)+'</bdi>. לבדוק שבכללי Firestore של פרויקט המשתמשים כתוב בדיוק המייל הזה.</p>');return}
+  const loc=siteKey(),dt=t=>t?new Date(t).toLocaleDateString('he-IL'):'';
+  const isA=new Set(apr.map(a=>a.id)),pend=reqs.filter(r=>!isA.has(r.id)&&(r.status||'pending')==='pending'),other=reqs.filter(r=>!isA.has(r.id)&&r.status&&r.status!=='pending'&&r.status!=='approved');
+  const row=(r,btns)=>'<div class="ad-r" style="border-top:1px solid var(--line,#ddd);padding:8px 0"><b>'+esc(r.name||'(בלי שם)')+'</b> <span class="ds-m"><bdi>'+esc(r.email||'')+'</bdi> · '+dt(r.t)+'</span><br>'+btns.map(([a,l,c])=>'<button type="button" class="ds-b'+(c?' pri':'')+'" data-a="'+a+'" data-u="'+esc(r.id)+'">'+l+'</button>').join('')+'</div>';
+  let h='';
+  if(!loc)h+='<p>⚠️ אין במכשיר הזה מפתח אתר. להיכנס קודם לאתר עם סיסמת הבעלים.</p>';
+  else if(!cfg||cfg.k!==loc)h+='<p>🔑 כדי שמי שתאשרי תוכל לפתוח את האתר, צריך לפרסם את מפתח האתר פעם אחת.</p><button type="button" class="ds-b pri" id="ad-key">פרסום מפתח האתר</button>';
+  h+='<h3 style="margin-top:14px">ממתינות לאישור ('+pend.length+')</h3>'+(pend.length?pend.map(r=>row(r,[['ok','✓ אישור',1],['no','✕ דחייה']])).join(''):'<p class="ds-m">אין בקשות חדשות.</p>');
+  h+='<h3 style="margin-top:14px">מאושרות ('+apr.length+')</h3>'+(apr.length?apr.map(r=>row(r,[['rv','ביטול גישה']])).join(''):'<p class="ds-m">עוד אין.</p>');
+  if(other.length)h+='<details style="margin-top:10px"><summary>נדחו או בוטלו ('+other.length+')</summary>'+other.map(r=>row(r,[['ok','✓ אישור']])).join('')+'</details>';
+  box(h);
+  const all=Object.fromEntries(reqs.concat(apr).map(r=>[r.id,r]));
+  if(p.querySelector('#ad-key'))p.querySelector('#ad-key').onclick=async()=>{err('מפרסם…');try{await B.set('config/site',{k:loc,t:Date.now()});
+    try{if(proj()==='m'&&signed())await (await backend('m')).set('config/site',{k:loc,t:Date.now()})}catch(e){}admin()}catch(e){err('לא הצלחתי לפרסם: '+((e&&e.code)||''))}};
+  p.querySelectorAll('button[data-a]').forEach(b=>b.onclick=async()=>{const u=b.dataset.u,r=all[u]||{};b.disabled=true;
+    try{if(b.dataset.a==='ok'){await B.set('approved/'+u,{email:r.email||'',name:r.name||'',t:Date.now()});await B.set('requests/'+u,{status:'approved'})}
+      else if(b.dataset.a==='no')await B.set('requests/'+u,{status:'rejected'});
+      else{await B.del('approved/'+u);await B.set('requests/'+u,{email:r.email||'',name:r.name||'',t:r.t||Date.now(),status:'revoked'})}
+      admin()}catch(e){err('הפעולה לא הצליחה: '+((e&&e.code)||''));b.disabled=false}});
+}
+
+async function signOutHere(){try{await push()}catch(e){}try{const B=await backend();await B.signOut()}catch(e){}
+  user=null;st={};dirty.clear();saveSt();seen={};wr(SEEN,seen)}
 // ---------- page wiring (runs on the login shell and again on every decrypted page) ----------
 function attach(){
   if(!document.body){document.addEventListener('DOMContentLoaded',attach,{once:true});return}
   css();updateUI();
   if(mustSign())setTimeout(()=>{if(mustSign())panel(true)},300);
+  if(hasUsers()&&signed()&&!document.getElementById('gate'))setTimeout(()=>{Promise.resolve(started||start()).then(checkRevoked).catch(()=>{})},1500);
   if(!document.__dsv){document.__dsv=1;document.addEventListener('visibilitychange',()=>{
     if(document.hidden){if(user&&dirty.size){clearTimeout(pushT);push()}}
     else if(pendingReload&&!document.getElementById('gate'))idleReload()})}
@@ -339,7 +425,7 @@ addEventListener('pagehide',()=>{if(user&&dirty.size)push()});
 addEventListener('online',()=>{if(user&&dirty.size)push()});
 window.DermaSync={_t:{collect,plan,deep,mergeInk},
   linked:signed,panel,status:statusText,push,_attach:attach,
-  email:()=>signed()&&st.email||'',project:()=>signed()?proj():'',required:hasUsers,
+  email:()=>signed()&&st.email||'',access,admin,signOut:signOutHere,project:()=>signed()?proj():'',required:hasUsers,
   // the login shell waits for this (at most a few seconds) so the page opens with the newest marks
   ready(ms){if(!signed())return Promise.resolve();return Promise.race([start(),new Promise(r=>setTimeout(r,ms||2500))])}
 };
