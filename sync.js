@@ -50,7 +50,7 @@ if(!window.__dsPatched&&ls){window.__dsPatched=true;
     const had=ls.getItem(k)!=null;O.remove.call(this,k);if(had)touch(k);
   };
 }
-function touch(k){meta=rd(META,{});meta[k]=Date.now();wr(META,meta);lastTouch=Date.now();if(!signed())return;dirty.add(k);saveSt();clearTimeout(pushT);pushT=setTimeout(()=>push().catch(()=>{}),1200)}
+function touch(k){meta=rd(META,{});meta[k]=Date.now();wr(META,meta);lastTouch=Date.now();if(!signed())return;dirty.add(k);saveSt();clearTimeout(pushT);pushT=setTimeout(()=>push().catch(()=>{}),3000)}
 
 // values over ~0.9 MB (a chapter full of handwriting) are stored in parts; older app versions ignore these documents
 function collect(docs,only){const o={},parts={},big=[];
@@ -83,6 +83,8 @@ function backend(p){
     const rec=d=>{const x=d.data();return [x.k,{t:x.t||0,v:x.v==null?null:x.v}]};
     const ref=(uid,id)=>F.doc(db,'users',uid,'keys',id);
     const P=path=>F.doc(db,...path.split('/'));
+    const maxS=docs=>{let m=0;for(const d of docs){const x=d.get('s');const t=x&&x.toMillis?x.toMillis():0;if(t>m)m=t}return m};
+    if(window.__dermaFbEmu){try{F.connectFirestoreEmulator(db,'127.0.0.1',window.__dermaFbEmu.fs);U.connectAuthEmulator(auth,'http://127.0.0.1:'+window.__dermaFbEmu.auth,{disableWarnings:true})}catch(e){}}
     return {
       onUser:cb=>U.onAuthStateChanged(auth,u=>cb(u?{uid:u.uid,email:u.email}:null)),
       // access approval (2026-12-22, her ask): small documents outside users/<uid>
@@ -98,9 +100,11 @@ function backend(p){
       signUp:async(e,pw)=>{const r=await U.createUserWithEmailAndPassword(auth,e,pw);try{U.useDeviceLanguage(auth);await U.sendEmailVerification(r.user)}catch(_){}return r},
       reset:e=>U.sendPasswordResetEmail(auth,e),
       signOut:()=>U.signOut(auth),
-      async getAll(uid){const s=await F.getDocs(col(uid));return collect(s.docs.map(d=>d.data()))},
-      async put(uid,items){for(const B of plan(items)){const b=F.writeBatch(db);for(const[id,x] of B)b.set(ref(uid,id),x);await b.commit()}},
-      listen(uid,cb,err){return F.onSnapshot(col(uid),s=>{const ch=new Set();s.docChanges().forEach(c=>{if(c.type==='removed'||(c.doc.metadata&&c.doc.metadata.hasPendingWrites))return;const x=c.doc.data();if(!x||typeof x.k!=='string')return;
+      async getAll(uid){const s=await F.getDocs(col(uid));const o=collect(s.docs.map(d=>d.data()));try{Object.defineProperty(o,'__max',{value:maxS(s.docs)})}catch(e){}return o},
+      async put(uid,items){for(const B of plan(items)){const b=F.writeBatch(db);for(const[id,x] of B)b.set(ref(uid,id),Object.assign({},x,{s:F.serverTimestamp()}));await b.commit()}},
+      // only the documents written since a given server time (s), with that time back so the next read can start there
+      async since(uid,ms){const s=await F.getDocs(F.query(col(uid),F.where('s','>',F.Timestamp.fromMillis(ms))));return {keys:collect(s.docs.map(d=>d.data())),max:maxS(s.docs)}},
+      listen(uid,cb,err,ms){const q=ms!=null?F.query(col(uid),F.where('s','>',F.Timestamp.fromMillis(ms))):col(uid);return F.onSnapshot(q,s=>{const mx=maxS(s.docs);if(mx)cb.max&&cb.max(mx);const ch=new Set();s.docChanges().forEach(c=>{if(c.type==='removed'||(c.doc.metadata&&c.doc.metadata.hasPendingWrites))return;const x=c.doc.data();if(!x||typeof x.k!=='string')return;
         ch.add(x.k.startsWith('~p:')?x.k.slice(3):x.k.startsWith('~big:')?x.k.slice(5):x.k)});if(ch.size)cb(collect(s.docs.map(d=>d.data()),ch))},err)}
     };
   })();
@@ -133,7 +137,7 @@ function applyRemote(keys){
     if((r.t||0)>(meta[k]||0)){setLocal(k,r.v);changed.push(k);if(isOpenKey(k))fresh.add(k);meta[k]=r.t}
   }
   wr(META,meta);wr(SEEN,seen);
-  if(again&&signed()){saveSt();clearTimeout(pushT);pushT=setTimeout(()=>push().catch(()=>{}),1200)}
+  if(again&&signed()){saveSt();clearTimeout(pushT);pushT=setTimeout(()=>push().catch(()=>{}),3000)}
   return changed;
 }
 
@@ -203,8 +207,24 @@ async function push(){
   })().finally(()=>{pushing=null});
   return pushing;
 }
+// Reading costs (2026-12-23, her Firebase console: 60K reads a day against the free 50K): every page used to read ALL
+// her documents twice (getAll + a listener on the whole collection). Each written document now carries the server's
+// time (s); a device remembers the newest s it has seen (derma-sync-cur, per project and account) and reads only what
+// was written after it. A full read still happens on the first sign-in, then at most every 12 hours, which also picks
+// up anything written by an older app version (no s).
+const CUR='derma-sync-cur',FULLEVERY=12*3600e3;
+const curGet=u=>{const c=rd(CUR,{});return c[proj()+':'+u.uid]||null};
+const curSet=(u,f)=>{const c=rd(CUR,{}),k=proj()+':'+u.uid;c[k]=Object.assign({},c[k]||{},f(c[k]||{}));wr(CUR,c);return c[k]};
 async function initial(B,u){
+  const C=curGet(u);
+  if(B.since&&C&&C.s&&st.merged===u.uid&&Date.now()-(C.full||0)<FULLEVERY){
+    const r=await B.since(u.uid,C.s-2000);const ch=applyRemote(r.keys);meta=rd(META,{});seen=rd(SEEN,{});
+    // what changed here since it was last sent (seen = the newest version of the key this device has sent or received)
+    for(const[k,t] of Object.entries(meta))if(isSync(k)&&(t||0)>(seen[k]||0))dirty.add(k);
+    if(r.max)curSet(u,c=>({s:Math.max(c.s||0,r.max)}));
+    saveSt();await push();ok_();return ch}
   const remote=await B.getAll(u.uid);let ch;
+  if(B.since){const mx=remote.__max||(Date.now()-6*3600e3);curSet(u,c=>({s:Math.max(mx,(c.s||0)),full:Date.now()}))}   // nothing has a server time yet: six hours back by this clock
   if(st.merged!==u.uid){ch=mergeFirst(remote);st.merged=u.uid}
   else{ch=applyRemote(remote);meta=rd(META,{});
     for(const k of localKeys()){const r=remote[k];if(!r||(meta[k]||0)>(r.t||0))dirty.add(k)}
@@ -240,7 +260,11 @@ function start(){
       if(!u){user=null;if(st.uid){st.uid=null;st.email=null;saveSt()}updateUI();if(first){first=false;res([])}return}
       user=u;st.uid=u.uid;st.email=u.email;saveSt();
       let ch=[];try{ch=await initial(B,u)}catch(e){fail(e)}
-      unsub=B.listen(u.uid,keys=>onRemote(applyRemote(keys)),e=>fail(e));
+      const C=B.since?curGet(u):null,lcb=keys=>onRemote(applyRemote(keys));
+      if(C){let svT=0;lcb.max=mx=>{clearTimeout(svT);svT=setTimeout(()=>curSet(u,c=>({s:Math.max(c.s||0,mx)})),1500)}}
+      // listen from the server time last seen (a device whose clock is wrong still gets everything), 
+      // when nothing written so far has a server time: six hours back
+      unsub=B.listen(u.uid,lcb,e=>fail(e),C?((C.s||Date.now()-6*3600e3)-2000):undefined);
       updateUI();if(first){first=false;res(ch)}
       checkRevoked();
     });
