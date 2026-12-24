@@ -50,7 +50,10 @@ if(!window.__dsPatched&&ls){window.__dsPatched=true;
     const had=ls.getItem(k)!=null;O.remove.call(this,k);if(had)touch(k);
   };
 }
-function touch(k){meta=rd(META,{});meta[k]=Date.now();wr(META,meta);lastTouch=Date.now();if(!signed())return;dirty.add(k);saveSt();clearTimeout(pushT);pushT=setTimeout(()=>push().catch(()=>{}),3000)}
+// changes go to the other devices ~30 s after the last one (her ask 2026-12-24: no need to be live while writing),
+// or at once when a note is closed, the pen is put away, or the page/app is left. Saved on this device at once.
+const PUSHWAIT=30000;
+function touch(k){meta=rd(META,{});meta[k]=Date.now();wr(META,meta);lastTouch=Date.now();if(!signed())return;dirty.add(k);saveSt();clearTimeout(pushT);pushT=setTimeout(()=>push().catch(()=>{}),PUSHWAIT)}
 
 // values over ~0.9 MB (a chapter full of handwriting) are stored in parts; older app versions ignore these documents
 function collect(docs,only){const o={},parts={},big=[];
@@ -137,7 +140,7 @@ function applyRemote(keys){
     if((r.t||0)>(meta[k]||0)){setLocal(k,r.v);changed.push(k);if(isOpenKey(k))fresh.add(k);meta[k]=r.t}
   }
   wr(META,meta);wr(SEEN,seen);
-  if(again&&signed()){saveSt();clearTimeout(pushT);pushT=setTimeout(()=>push().catch(()=>{}),3000)}
+  if(again&&signed()){saveSt();clearTimeout(pushT);pushT=setTimeout(()=>push().catch(()=>{}),PUSHWAIT)}
   return changed;
 }
 
@@ -447,15 +450,17 @@ function attach(){
   css();updateUI();
   if(mustSign())setTimeout(()=>{if(mustSign())panel(true)},300);
   if(hasUsers()&&signed()&&!document.getElementById('gate'))setTimeout(()=>{Promise.resolve(started||start()).then(checkRevoked).catch(()=>{})},1500);
-  if(!document.__dsv){document.__dsv=1;document.addEventListener('visibilitychange',()=>{
-    if(document.hidden){if(user&&dirty.size){clearTimeout(pushT);push()}}
-    else if(pendingReload&&!document.getElementById('gate'))idleReload()})}
+  // the chapter shell rewrites the page (document.open), which drops every listener: add them again on each attach
+  // (the same function is added only once)
+  document.addEventListener('visibilitychange',onVis);addEventListener('pagehide',flushNow);addEventListener('derma-flush',flushNow);addEventListener('online',flushNow);
   // back after an update from another device: return to the same place on the page
   try{const y=JSON.parse(sessionStorage.getItem('derma-sync-y')||'null');if(y&&y.p===location.pathname&&!document.getElementById('gate')){sessionStorage.removeItem('derma-sync-y');
     const go=()=>setTimeout(()=>scrollTo(0,y.y),400);document.readyState==='complete'?go():addEventListener('load',go,{once:true})}}catch(e){}
 }
-addEventListener('pagehide',()=>{if(user&&dirty.size)push()});
-addEventListener('online',()=>{if(user&&dirty.size)push()});
+// send now: the page is hidden or left, back online, or the pen page asks (a sticky note was closed, the pen was put away)
+function flushNow(){if(user&&dirty.size){clearTimeout(pushT);push().catch(()=>{})}}
+function onVis(){if(document.hidden)flushNow();else if(pendingReload&&!document.getElementById('gate'))idleReload()}
+addEventListener('pagehide',flushNow);addEventListener('derma-flush',flushNow);addEventListener('online',flushNow);
 window.DermaSync={_t:{collect,plan,deep,mergeInk},
   linked:signed,panel,status:statusText,push,_attach:attach,
   email:()=>signed()&&st.email||'',access,admin,signOut:signOutHere,project:()=>signed()?proj():'',required:hasUsers,

@@ -22,8 +22,13 @@ function warn(){try{const t='⚠️ הכתיבה האחרונה לא נשמרה 
   if(!w){w=document.createElement('div');w.id='derma-store-warn';w.style.cssText='position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:99999;background:#fff3cd;color:#664d03;border:1px solid #e0c36a;border-radius:10px;padding:8px 12px;font:600 14px system-ui;direction:rtl';(document.body||document.documentElement).appendChild(w)}
   w.textContent=t;w.hidden=false}catch(e){}}
 let healing=null;
+// values whose IndexedDB write has not finished yet; flush() copies them to localStorage when the page is left, because
+// a write still running then can be cut off (2026-12-24 test: a stroke saved just before leaving the chapter was lost)
+const inflight=new Map();
 async function put(k,v){if(!ok){pend.set(k,v);return true}
-  if(await put1(k,v)){if(fb.includes(k)){fb=fb.filter(x=>x!==k);try{fb.length?S.call(ls,FBK,JSON.stringify(fb)):R.call(ls,FBK)}catch(e){}try{R.call(ls,k)}catch(e){}}return true}
+  inflight.set(k,v);const r=await put0(k,v);if(inflight.get(k)===v)inflight.delete(k);return r}
+async function put0(k,v){
+  if(await put1(k,v)){if(fb.includes(k)&&M.get(k)===(v==null?undefined:v)){fb=fb.filter(x=>x!==k);try{fb.length?S.call(ls,FBK,JSON.stringify(fb)):R.call(ls,FBK)}catch(e){}try{R.call(ls,k)}catch(e){}}return true}
   if(!healing)healing=openDb().then(d=>{healing=null;if(d){try{db.close()}catch(e){}db=d}return !!d});await healing;
   const cur=M.has(k)?M.get(k):null;   // the newest value, not the one that failed
   if(await put1(k,cur))return true;
@@ -52,5 +57,8 @@ const ready=new Promise(res=>{let r;try{r=indexedDB.open('derma-store',1)}catch(
     for(const[k,v] of mv){if(fb.includes(k)){M.set(k,v);kc=null;if(await put(k,v))try{R.call(ls,k)}catch(e){}}else if(!M.has(k)){M.set(k,v);kc=null;if(await put(k,v))try{R.call(ls,k)}catch(e){}}else try{R.call(ls,k)}catch(e){}}
     for(const k of M.keys())if(G.call(ls,k)!=null&&!fb.includes(k))try{R.call(ls,k)}catch(e){}
     kc=null;return true});
-window.DermaStore={ready,get on(){return on},size(){let n=0;for(const v of M.values())n+=v.length;return n}};
+function flush(){const todo=[...pend,...inflight];if(!todo.length)return;let ch=false;
+  for(const[k,v] of todo){try{if(v==null)R.call(ls,k);else S.call(ls,k,v);if(!fb.includes(k)){fb.push(k);ch=true}}catch(e){}}
+  if(ch)try{S.call(ls,FBK,JSON.stringify(fb))}catch(e){}}
+window.DermaStore={ready,flush,get on(){return on},size(){let n=0;for(const v of M.values())n+=v.length;return n}};
 })();
