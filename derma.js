@@ -12,7 +12,33 @@
   const b64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
   const toB64=buf=>btoa(String.fromCharCode(...new Uint8Array(buf)));
 
-  if('serviceWorker' in navigator){navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(r=>r.update()).catch(()=>{})}
+  if('serviceWorker' in navigator){navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(r=>{r.update();autoUpdate(r)}).catch(()=>{})}
+
+  // A new version of the site (2026-12-25: her phone kept showing chapters up to 102 for hours). The offline copy is
+  // replaced only when the service worker checks for a new one, and that used to happen only when a page was loaded.
+  // The installed app on iPhone/iPad/Mac is usually resumed, not reloaded, so it could stay on the old copy for hours.
+  // Now: check again every time the app comes back to the screen (and every 30 min while open). When the new copy has
+  // taken over: the library and tool pages reload by themselves (not while she is typing); a chapter page only shows a
+  // small "new version" bar, so nothing reloads under her pen. Timers and the service-worker event are used because the
+  // page's own window/document listeners are cleared when the decrypted page is written in.
+  function autoUpdate(reg){
+    const sw=navigator.serviceWorker,had=!!sw.controller,chapter=/^(\d|path\d)/.test(String(D.page||''));
+    let last=Date.now(),wasHidden=false,ready=false,asked=false;
+    setInterval(()=>{const vis=document.visibilityState==='visible';
+      if(!vis){wasHidden=true;return}
+      if(wasHidden||Date.now()-last>30*60e3){wasHidden=false;last=Date.now();reg.update().catch(()=>{})}
+      if(ready)apply()},4000);
+    sw.addEventListener('controllerchange',()=>{if(!had)return;ready=true;apply()});
+    function busy(){const a=document.activeElement;return !!(a&&(a.tagName==='INPUT'||a.tagName==='TEXTAREA'||a.isContentEditable))||!!document.querySelector('.ob-wrap,#ds-panel:not([hidden])')}
+    function apply(){if(document.visibilityState!=='visible')return;
+      if(!chapter&&!busy()){ready=false;location.reload();return}
+      if(asked||document.getElementById('derma-upd'))return;asked=true;
+      const b=document.createElement('div');b.id='derma-upd';b.setAttribute('role','status');b.dir='rtl';
+      b.style.cssText='position:fixed;z-index:2147483500;top:max(10px,env(safe-area-inset-top,0px));left:50%;transform:translateX(-50%);display:flex;gap:10px;align-items:center;background:#7d2350;color:#fff;font:600 15px/1.3 system-ui,-apple-system,sans-serif;padding:8px 10px 8px 14px;border-radius:999px;box-shadow:0 4px 16px rgba(0,0,0,.3);max-width:calc(100vw - 24px)';
+      b.innerHTML='<span>יש גרסה חדשה של האתר</span><button type="button" style="font:inherit;border:0;border-radius:999px;background:#fff;color:#7d2350;padding:6px 12px;min-height:36px;cursor:pointer">לרענן</button><button type="button" aria-label="סגירה" style="font:inherit;border:0;background:none;color:#fff;min-width:32px;min-height:36px;cursor:pointer">✕</button>';
+      const bt=b.querySelectorAll('button');bt[0].onclick=()=>location.reload();bt[1].onclick=()=>b.remove();
+      document.body.appendChild(b)}
+  }
 
   async function derive(pw){
     const base=await crypto.subtle.importKey('raw',new TextEncoder().encode(pw),'PBKDF2',false,['deriveBits']);
