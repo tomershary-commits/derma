@@ -1,6 +1,15 @@
 // Derma: unlock and show an encrypted page. The password never leaves the device;
 // only the derived AES key is remembered (localStorage 'derma-key').
 (function(){
+  // 2026-12-29 (her ask: protect the app, no one-to-one copy): the pages open only on the real address, and not
+  // inside a frame of another site. A copy of the files put up elsewhere shows a short note with the real link.
+  const HOSTS=['tomershary-commits.github.io','localhost','127.0.0.1','[::1]'];
+  let framed=false;try{framed=window.top!==window.self&&window.top.location.hostname!==location.hostname}catch(_){framed=true}
+  if(HOSTS.indexOf(location.hostname)<0||framed){
+    const note=()=>{document.body.innerHTML='<div class="box" style="display:flex;flex-direction:column;align-items:center;gap:12px;padding:40px 20px;text-align:center"><div class="lg">Derma</div><p>זה לא האתר המקורי. Derma נפתח רק בכתובת שלו.</p><a href="https://tomershary-commits.github.io/derma/" target="_top" rel="noopener">לאתר המקורי</a></div>'};
+    if(document.body)note();else document.addEventListener('DOMContentLoaded',note,{once:true});
+    return;
+  }
   const D=window.DERMA, KEY='derma-key';
   const $=id=>document.getElementById(id);
   // the key is kept in localStorage AND in a cookie: when the site's storage is full (lots of handwriting),
