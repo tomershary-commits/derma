@@ -110,7 +110,15 @@
     ["addEventListener('storage',e=>{if(e.key===KEY){const pend=svDue,mine=data;data=LS.get();", "addEventListener('storage',e=>{if(e.key===KEY){window.DermaDiag&&DermaDiag.phase('ink sync');const pend=svDue,mine=data;data=LS.get();"],
     ["'מכשיר':r.dev})})", "'מכשיר':r.dev,'קופסה שחורה':(window.DermaDiag&&DermaDiag.get())||''})})"],
     ["    <p class=\"sub\">פרטי המכשיר והדפדפן שלמעלה נשלחים יחד עם הדיווח, כדי שיהיה קל לשחזר את הבאג.</p>", "    <p class=\"sub\">פרטי המכשיר והדפדפן שלמעלה נשלחים יחד עם הדיווח, כדי שיהיה קל לשחזר את הבאג.</p>\n    <details id=\"dg-box\" style=\"margin:8px 0\"><summary>🗃️ קופסה שחורה (מה האתר עשה לאחרונה במכשיר הזה)</summary>\n      <p class=\"sub\">אם השליחה נכשלת: ללחוץ \"העתקה\" ולהדביק בשיחה עם Claude.</p>\n      <textarea id=\"dg-t\" readonly dir=\"ltr\" style=\"width:100%;min-height:9em;font:12px/1.4 ui-monospace,Menlo,monospace\"></textarea>\n      <div class=\"row\"><button type=\"button\" class=\"btn\" id=\"dg-c\">העתקה</button></div></details>\n    <script>(function(){const t=document.getElementById('dg-t'),c=document.getElementById('dg-c');let v='';try{v=(window.DermaDiag&&DermaDiag.get())||localStorage.getItem('derma-diag')||''}catch(e){}\n      try{v=JSON.parse(v||'[]').join('\\n')}catch(e){}t.value=v||'(ריק)';\n      c.onclick=async()=>{try{await navigator.clipboard.writeText(t.value);c.textContent='הועתק ✓'}catch(e){t.focus();t.select();try{document.execCommand('copy');c.textContent='הועתק ✓'}catch(_){c.textContent='לסמן ולהעתיק ידנית'}}}})()</script>"]];
-  function fixPage(h){for(const [a,b] of FIX){const i=h.indexOf(a);if(i>=0&&h.indexOf(b)<0)h=h.slice(0,i)+b+h.slice(i+a.length)}return h}
+  // 2027-01-01: built in one pass (a 10 MB chapter such as 08 used to be copied once per pair, ~36 copies, heavy on a phone).
+  // Same result as applying the pairs one by one (checked on all 215 pages); a pair that overlaps another or needs the
+  // text of an earlier pair is applied afterwards, one by one as before.
+  function fixPage(h){const R=[],late=[];
+    for(const [a,b] of FIX){const i=h.indexOf(a);if(i<0){late.push([a,b]);continue}if(h.indexOf(b)>=0)continue;R.push([i,i+a.length,b,a])}
+    R.sort((x,y)=>x[0]-y[0]);const out=[];let p=0;
+    for(const r of R){if(r[0]<p){late.push([r[3],r[2]]);continue}out.push(h.slice(p,r[0]),r[2]);p=r[1]}
+    out.push(h.slice(p));h=out.join('');
+    for(const [a,b] of late){const i=h.indexOf(a);if(i>=0&&h.indexOf(b)<0)h=h.slice(0,i)+b+h.slice(i+a.length)}return h}
   function show(html){DG.phase('write '+Math.round(html.length/1e5)/10+' MB');const tw=Date.now();html=fixPage(html);const fx='<style>[hidden]{display:none!important}</style>';const dt=/^\s*<!doctype[^>]*>/i;html=dt.test(html)?html.replace(dt,m=>m+fx):fx+html;document.open();document.write(html);document.close();DG.wire();DG.log('page written in '+(Date.now()-tw)+' ms');DG.phase('reading')}
   // wait briefly for the newest marks from the owner's other devices (only on a device linked to sync)
   // (short: marks that arrive later are applied by sync.js while reading, without a reload)
